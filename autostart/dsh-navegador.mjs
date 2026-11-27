@@ -24,18 +24,39 @@ if (response?.ok && response.headers.get('x-dsh-local') === '1') {
   process.exit(0);
 }
 
+function readBindConfig(stateDir) {
+  let raw;
+  try {
+    raw = readFileSync(join(stateDir, 'config.json'));
+  } catch {
+    return { present: false };
+  }
+  try {
+    const cfg = JSON.parse(raw.toString('utf8').replace(/^\uFEFF/, ''));
+    if (cfg?.bindMode === 'loopback' || cfg?.bindMode === 'lan-tailscale') {
+      return { present: true, bindMode: cfg.bindMode };
+    }
+    return { present: true, invalid: true };
+  } catch {
+    return { present: true, invalid: true };
+  }
+}
+
 function resolveBindMode() {
   const envMode = String(process.env.DSH_BIND_MODE || '').trim().toLowerCase();
   if (envMode === 'loopback' || envMode === 'lan-tailscale') return envMode;
   const stateDir = process.env.DSH_AUTOSTART_STATE_DIR?.trim()
     || fileURLToPath(new URL('..', import.meta.url));
-  try {
-    const cfg = JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8'));
-    if (cfg?.bindMode === 'loopback' || cfg?.bindMode === 'lan-tailscale') return cfg.bindMode;
-  } catch {}
-  if (process.env.DSH_BIND_HOST === '0.0.0.0') return 'lan-tailscale';
-  // Fallback legado se nem env nem config.json existirem (execucao manual fora do staged).
-  return 'lan-tailscale';
+  const found = readBindConfig(stateDir);
+  if (found.bindMode) return found.bindMode;
+  if (found.invalid) {
+    throw new Error(`Invalid bindMode in ${join(stateDir, 'config.json')}: expected "loopback" or "lan-tailscale".`);
+  }
+  // Fresh/standalone runs default to loopback: never expose the LAN implicitly.
+  // The installer writes an explicit config (loopback default, or preserved
+  // lan-tailscale on v1 upgrades), so reaching this branch means no choice
+  // was ever persisted.
+  return 'loopback';
 }
 const bindMode = resolveBindMode();
 const bindAddress = bindMode === 'lan-tailscale' ? '0.0.0.0' : '127.0.0.1';
@@ -43,6 +64,17 @@ const computerName = String(process.env.COMPUTERNAME || '').trim().toLowerCase()
 const localHostNames = ['127.0.0.1', 'localhost', ...(computerName ? [computerName, `${computerName}.local`] : [])];
 const proxy = new LocalWeb(bindAddress, localHostNames);
 let tailnetTimer;
+let tailnetFailures = 0;
+// Don't serve stale tailnet peers forever: after 8 consecutive failed
+// discoveries (~2 min), drop back to the loopback identity until a discovery
+// succeeds again.
+function noteTailnetFailure() {
+  tailnetFailures += 1;
+  if (tailnetFailures === 8) {
+    proxy.setTailnetPeers([]);
+    proxy.setHostNames([...localHostNames]);
+  }
+}
 const child = spawn(join(install, 'DeepSeek Harness.exe'), [
   '--expose-internals', cli, 'web', '--patch', pickerPatch,
   '--host', '127.0.0.1', '--port', '0', '--no-open',
@@ -68,8 +100,9 @@ for (const stream of [child.stdout, child.stderr]) {
           self = JSON.parse(execFileSync(process.env.DSH_TAILSCALE_PATH || 'tailscale', ['status', '--json'], {
             encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
           }));
-        } catch {}
-        if (!self) return;
+        } catch { noteTailnetFailure(); return; }
+        if (!self) { noteTailnetFailure(); return; }
+        tailnetFailures = 0;
         const running = self.BackendState === 'Running';
         const selfIps = running ? (self.Self?.TailscaleIPs || []) : [];
         const peers = running ? Object.values(self.Peer || self.Peers || {}).flatMap(peer => peer.TailscaleIPs || []) : [];

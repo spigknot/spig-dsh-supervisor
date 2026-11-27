@@ -398,6 +398,38 @@ test('autostart portability contracts: optional tailscale, portable discovery, a
 	assert.match(wrapper, /if \(bindMode === 'lan-tailscale'\)/);
 });
 
+test('S2: wrapper never promotes LAN implicitly and fails loudly on invalid config', () => {
+	const wrapper = readFileSync(join(bundleRoot, 'dsh-navegador.mjs'), 'utf8');
+	assert.doesNotMatch(wrapper, /DSH_BIND_HOST/);
+	assert.match(wrapper, /return 'loopback'/);
+	assert.match(wrapper, /Invalid bindMode in/);
+	assert.match(wrapper, /noteTailnetFailure/);
+	assert.match(wrapper, /tailnetFailures === 8/);
+});
+
+test('S2: Remove acts only on owned resources, never on legacy task names', () => {
+	const installer = readFileSync(join(scriptsDir, 'install-supervisor.ps1'), 'ascii');
+	const removeBlock = installer.slice(installer.indexOf("if ($Action -eq 'Remove')"));
+	const block = removeBlock.slice(0, removeBlock.indexOf('\n}\n'));
+	assert.match(block, /Unregister-ScheduledTask -TaskName \$supervisorTaskName/);
+	assert.doesNotMatch(block, /\$taskName/);
+	assert.doesNotMatch(block, /iniciar-harness/);
+	assert.match(block, /shim-targets\.json/);
+});
+
+test('S2: shim carries no interpolated paths; targets are verified UTF-8 data', () => {
+	const installer = readFileSync(join(scriptsDir, 'install-supervisor.ps1'), 'ascii');
+	assert.doesNotMatch(installer, /__REAL_DSH__|__NODE_EXE__|__WRAPPER_MJS__|__BIND_MODE__|__DSH_INSTALL_DIR__/);
+	assert.match(installer, /\$targets \| ConvertTo-Json/);
+	assert.match(installer, /-Encoding UTF8/);
+	assert.match(installer, /Text\.ASCIIEncoding/);
+	assert.match(installer, /DSH_FIXED_WEB_SHIM_V1/);
+	assert.match(installer, /-ShimDispatch @args/);
+	const control = readFileSync(join(scriptsDir, 'dsh-control.ps1'), 'ascii');
+	assert.match(control, /\[switch\]\$ShimDispatch/);
+	assert.match(control, /exit \$LASTEXITCODE/);
+});
+
 test('querySupervisor never throws with an isolated empty state directory', async t => {
 	const dir = temp(t).replace(/\\/g, '/');
 	const { mkdtempSync: mk } = await import('node:fs');
@@ -411,6 +443,7 @@ test('querySupervisor never throws with an isolated empty state directory', asyn
 	assert.equal(typeof status.managed, 'boolean');
 	assert.equal(typeof status.dir, 'string');
 	assert.equal(typeof status.inManagedTree, 'boolean');
+	assert.ok(['inside', 'outside', 'unknown'].includes(status.ancestry), status.ancestry);
 	assert.equal(status.managed, false);
 	assert.equal(status.dir, isolated);
 });

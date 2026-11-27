@@ -12,7 +12,6 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$taskName = 'DeepSeek Harness'
 $supervisorTaskName = 'DSH Browser Supervisor'
 $taskPath = '\'
 $launcher = Join-Path $PSScriptRoot 'dsh-web-launcher.ps1'
@@ -35,46 +34,52 @@ function Set-UserDshPath([bool]$Install) {
   $env:Path = if ($Install) { "$shimDir;$env:Path" } else { ($env:Path -split ';' | Where-Object { $_.Trim().TrimEnd('\') -ine $shimDir.TrimEnd('\') }) -join ';' }
 }
 
-function Install-DshCommandShim([string]$RealDsh, [string]$Node, [string]$Wrapper, [string]$BindModeValue, [string]$InstallDirValue) {
+function Install-DshCommandShim([string]$RealDsh, [string]$Node, [string]$Wrapper, [string]$BindModeValue, [string]$InstallDirValue, [string]$ControlScript) {
   New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
   if ((Test-Path -LiteralPath $shimPath) -and -not (Get-Content -LiteralPath $shimPath -Raw).Contains($shimMarker)) {
     throw "Refusing to overwrite an unrelated command shim: $shimPath"
   }
-  $content = @(
+  # Machine paths (profile, install dir) may contain Unicode: they live in the
+  # UTF-8 targets file (runtime data), never interpolated into ASCII sources.
+  $targetsPath = Join-Path $shimDir 'shim-targets.json'
+  if (Test-Path -LiteralPath $targetsPath) {
+    $existing = $null
+    try { $existing = Get-Content -LiteralPath $targetsPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+    if (-not $existing -or $existing.tool -ne 'spig-dsh-supervisor') {
+      throw "Refusing to overwrite an unrelated shim targets file: $targetsPath"
+    }
+  }
+  $targets = [ordered]@{
+    tool = 'spig-dsh-supervisor'
+    version = 1
+    realDsh = $RealDsh
+    node = $Node
+    wrapper = $Wrapper
+    bindMode = $BindModeValue
+    installDir = $InstallDirValue
+    control = $ControlScript
+  }
+  ($targets | ConvertTo-Json) + "`n" | Set-Content -LiteralPath $targetsPath -Encoding UTF8
+  $helper = @(
+    '# Shim helper (ASCII-only). Resolves verified UTF-8 targets and dispatches via dsh-control.ps1 -ShimDispatch.',
+    '$ErrorActionPreference = ''Stop''',
+    '$targetsPath = Join-Path $PSScriptRoot ''shim-targets.json''',
+    '$targets = Get-Content -LiteralPath $targetsPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+    'if ($targets.tool -ne ''spig-dsh-supervisor'') { throw "Refusing to use a foreign shim targets file: $targetsPath" }',
+    '$control = [string]$targets.control',
+    'if (-not $control -or -not (Test-Path -LiteralPath $control)) { throw "Shim control script was not found: $control" }',
+    '& $control -ShimDispatch @args',
+    'exit $LASTEXITCODE'
+  ) -join "`r`n"
+  [IO.File]::WriteAllText((Join-Path $shimDir 'dsh-shim.ps1'), $helper, (New-Object Text.ASCIIEncoding))
+  $stub = @(
     '@echo off',
     'REM DSH_FIXED_WEB_SHIM_V1',
     'setlocal DisableDelayedExpansion',
-    'set "REAL_DSH=__REAL_DSH__"',
-    'set "DSH_BIND_MODE=__BIND_MODE__"',
-    'set "DSH_INSTALL_DIR=__DSH_INSTALL_DIR__"',
-    'if /I "%~1"=="web" goto :web',
-    'call "%REAL_DSH%" %*',
-    'exit /b',
-    '',
-    ':web',
-    'if "%~2"=="" goto :web_open',
-    'if /I "%~2"=="--no-open" if "%~3"=="" goto :web_no_open',
-    'if /I "%~2"=="--help" if "%~3"=="" goto :web_help',
-    'if /I "%~2"=="-h" if "%~3"=="" goto :web_help',
-    'echo This launcher always uses port 3080 without a browser login.',
-    'echo Usage: dsh web [--no-open]',
-    'exit /b 2',
-    '',
-    ':web_open',
-    '"__NODE_EXE__" "__WRAPPER_MJS__"',
-    'exit /b',
-    '',
-    ':web_no_open',
-    '"__NODE_EXE__" "__WRAPPER_MJS__" --no-open',
-    'exit /b',
-    '',
-    ':web_help',
-    'echo Usage: dsh web [--no-open]',
-    'echo Opens the fixed DSH browser endpoint on port 3080. The internal DSH token is handled by the local bridge.',
-    'exit /b 0'
+    'powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0dsh-shim.ps1" %*',
+    'exit /b %ERRORLEVEL%'
   ) -join "`r`n"
-  $content = $content.Replace('__REAL_DSH__', $RealDsh).Replace('__NODE_EXE__', $Node).Replace('__WRAPPER_MJS__', $Wrapper).Replace('__BIND_MODE__', $BindModeValue).Replace('__DSH_INSTALL_DIR__', $InstallDirValue)
-  [IO.File]::WriteAllText($shimPath, $content, (New-Object Text.ASCIIEncoding))
+  [IO.File]::WriteAllText($shimPath, $stub, (New-Object Text.ASCIIEncoding))
   Set-UserDshPath $true
 }
 
@@ -145,21 +150,24 @@ function Wait-PortFree([int]$targetPort, [int]$timeoutSec) {
 
 if ($Action -eq 'Remove') {
   & $launcher -Pause -StateDir $StateDir | Out-Null
-  Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction SilentlyContinue
+  # Act only on resources this plugin provably owns: the supervisor task, the
+  # shim it installed (marker-verified), its own targets file and helper, the
+  # shortcut it installed, and the pause sentinels. Never touch the legacy
+  # 'DeepSeek Harness' task name, foreign .vbs files, or foreign shims.
   Unregister-ScheduledTask -TaskName $supervisorTaskName -TaskPath $taskPath -Confirm:$false -ErrorAction SilentlyContinue
   $startupEntry = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Startup)) 'start-dsh-web.vbs'
   if ((Test-Path -LiteralPath $startupEntry) -and (Get-Content -LiteralPath $startupEntry -Raw) -like "*$launcher*") {
     Remove-Item -LiteralPath $startupEntry -Force
   }
-  $legacyVbs = Join-Path $projectRoot 'iniciar-harness.vbs'
-  $legacyBackup = Join-Path $backupDir 'iniciar-harness.vbs.before'
-  $legacyTaskStillExists = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue
-  if (-not $legacyTaskStillExists -and (Test-Path -LiteralPath $legacyBackup) -and (Test-Path -LiteralPath $legacyVbs)) {
-    Copy-Item -LiteralPath $legacyBackup -Destination $legacyVbs -Force
-  }
   if ((Test-Path -LiteralPath $shimPath) -and (Get-Content -LiteralPath $shimPath -Raw).Contains($shimMarker)) {
     Remove-Item -LiteralPath $shimPath -Force
     Set-UserDshPath $false
+  }
+  $shimHelper = Join-Path $shimDir 'dsh-shim.ps1'
+  $shimTargets = Join-Path $shimDir 'shim-targets.json'
+  if ((Test-Path -LiteralPath $shimTargets) -and (Get-Content -LiteralPath $shimTargets -Raw) -like '*spig-dsh-supervisor*') {
+    Remove-Item -LiteralPath $shimHelper -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $shimTargets -Force -ErrorAction SilentlyContinue
   }
   & $controlInstaller -Uninstall | Out-Null
   Write-Output 'Removed DSH logon task and browser command shim. A running DSH server was left alone.'
@@ -260,7 +268,7 @@ if ($oldSupervisor) {
     Export-ScheduledTask -TaskName $supervisorTaskName -TaskPath $taskPath | Set-Content -LiteralPath $backup -Encoding Unicode
   }
 }
-Install-DshCommandShim $realDsh $nodePath (Join-Path $projectRoot 'dsh-navegador.mjs') $effectiveBindMode $installDir
+Install-DshCommandShim $realDsh $nodePath (Join-Path $projectRoot 'dsh-navegador.mjs') $effectiveBindMode $installDir (Join-Path $PSScriptRoot 'dsh-control.ps1')
 & $controlInstaller -InstallDir $PSScriptRoot -StateDir $StateDir | Out-Null
 
 $userId = [Security.Principal.WindowsIdentity]::GetCurrent().Name

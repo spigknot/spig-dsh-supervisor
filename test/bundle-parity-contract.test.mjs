@@ -27,12 +27,48 @@ test('staged allowlist has exactly the 11 canonical files in canonical order', (
 	}
 });
 
-test('staged runtime bytes match the pre-split toolkit baseline', { skip: !existsSync(TOOLKIT_AUTOSTART) }, () => {
+// S2 hardening intentionally diverges three files from the pre-split baseline:
+// the wrapper (strict loopback default), the installer (owned-resource Remove,
+// portable shim), and the control panel (-ShimDispatch). Everything else must
+// stay byte-identical so behavior of the launcher, proxy, and controls cannot
+// drift silently.
+const HARDENED = new Set([
+	'dsh-autostart/dsh-control.ps1',
+	'dsh-autostart/install-supervisor.ps1',
+	'dsh-navegador.mjs',
+]);
+
+function toolkitRel(rel) {
+	return join(TOOLKIT_AUTOSTART, ...rel.split('/'));
+}
+
+test('unhardened staged runtime bytes match the pre-split toolkit baseline', { skip: !existsSync(TOOLKIT_AUTOSTART) }, () => {
 	for (const rel of AUTOSTART_RUNTIME_FILES) {
+		if (HARDENED.has(rel)) continue;
 		const ours = readFileSync(join(ROOT, 'autostart', rel));
-		const baseline = readFileSync(join(TOOLKIT_AUTOSTART, rel.replaceAll('/', '\\').split('\\').join('/')));
+		const baseline = readFileSync(toolkitRel(rel));
 		assert.deepEqual(ours, baseline, rel);
 	}
+});
+
+test('hardened files diverge only through the documented contracts', { skip: !existsSync(TOOLKIT_AUTOSTART) }, () => {
+	const wrapper = readFileSync(join(ROOT, 'autostart', 'dsh-navegador.mjs'), 'utf8');
+	assert.match(wrapper, /return 'loopback'/);
+	assert.match(wrapper, /Invalid bindMode in/);
+	assert.doesNotMatch(wrapper, /DSH_BIND_HOST/);
+	assert.match(wrapper, /noteTailnetFailure/);
+
+	const installer = readFileSync(join(ROOT, 'autostart', 'dsh-autostart', 'install-supervisor.ps1'), 'ascii');
+	assert.match(installer, /shim-targets\.json/);
+	assert.match(installer, /dsh-shim\.ps1/);
+	assert.match(installer, /-ShimDispatch/);
+	assert.doesNotMatch(installer, /__REAL_DSH__/);
+	const removeBlock = installer.slice(installer.indexOf("if ($Action -eq 'Remove')"));
+	assert.doesNotMatch(removeBlock.slice(0, removeBlock.indexOf("\n}\n")), /\$taskName/);
+
+	const control = readFileSync(join(ROOT, 'autostart', 'dsh-autostart', 'dsh-control.ps1'), 'ascii');
+	assert.match(control, /\[switch\]\$ShimDispatch/);
+	assert.match(control, /ShimTargets/);
 });
 
 test('bundle sha is stable: rebuild without changes is byte-identical', () => {

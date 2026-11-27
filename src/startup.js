@@ -17,13 +17,17 @@ function powershellExe() {
 }
 
 /**
- * Ancestor PIDs of this process (parent first), best-effort.
+ * Ancestor PIDs of this process (parent first), best-effort, with proof state.
  * Used to prove this host lives UNDER the tracked wrapper before asking
  * for anything that kills the tree: a killer inside the victim tree can be
  * reaped by its own `taskkill /T` before finishing.
+ *
+ * Returns `{ status: 'inside' | 'outside' | 'unknown', ancestry: number[] }`.
+ * An empty chain on error is `unknown` — never proof that it is safe to kill.
  */
-async function processAncestry() {
-  if (process.platform !== "win32") return [];
+async function locateInTree(targetPid) {
+  if (process.platform !== "win32") return { status: "unknown", ancestry: [] };
+  let ancestry;
   try {
     const { stdout } = await execFileAsync(
       powershellExe(),
@@ -31,11 +35,16 @@ async function processAncestry() {
         "$p=(Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $PID)).ParentProcessId; $chain=@(); for($i=0;$i -lt 24 -and $p -gt 0;$i++){ $chain+=$p; $p=(Get-CimInstance Win32_Process -Filter ('ProcessId = '+$p) -ErrorAction SilentlyContinue).ParentProcessId }; $chain -join ','"],
       { windowsHide: true, timeout: 15000 },
     );
-    return String(stdout || "").trim().split(/[\s,;]+/).map(Number)
+    ancestry = String(stdout || "").trim().split(/[\s,;]+/).map(Number)
       .filter((n) => Number.isSafeInteger(n) && n > 0);
   } catch {
-    return [];
+    return { status: "unknown", ancestry: [] };
   }
+  if (ancestry.length === 0) return { status: "unknown", ancestry };
+  if (Number.isSafeInteger(targetPid) && targetPid > 0 && ancestry.includes(targetPid)) {
+    return { status: "inside", ancestry };
+  }
+  return { status: "outside", ancestry };
 }
 
 /** Append-only trail of restart attempts; the client reports, this proves. */
@@ -298,7 +307,7 @@ export function createStartupController(options = {}) {
    */
   async function querySupervisor() {
     if (process.platform !== "win32") {
-      return { supported: false, managed: false, paused: false, ...descriptorFields(candidateDescriptors()[0]), inManagedTree: false };
+      return { supported: false, managed: false, paused: false, ...descriptorFields(candidateDescriptors()[0]), ancestry: "unknown", inManagedTree: false };
     }
     let last = null;
     for (const desc of candidateDescriptors()) {
@@ -318,15 +327,13 @@ export function createStartupController(options = {}) {
           dshPid: parsed.dshPid ?? null,
           port: parsed.port ?? null,
           ...descriptorFields(desc),
+          ancestry: "unknown",
           inManagedTree: false,
         };
         if (result.managed) {
-          try {
-            const ancestry = await processAncestry();
-            result.inManagedTree = ancestry.includes(Number(result.dshPid));
-          } catch {
-            result.inManagedTree = false;
-          }
+          const location = await locateInTree(Number(result.dshPid));
+          result.ancestry = location.status;
+          result.inManagedTree = location.status === "inside";
           return result;
         }
         last = result;
@@ -336,12 +343,13 @@ export function createStartupController(options = {}) {
           managed: false,
           paused: false,
           ...descriptorFields(desc),
+          ancestry: "unknown",
           inManagedTree: false,
           reason: error instanceof Error ? error.message : String(error),
         };
       }
     }
-    return last ?? { supported: true, managed: false, paused: false, ...descriptorFields(candidateDescriptors()[0]), inManagedTree: false, reason: "launcher-missing" };
+    return last ?? { supported: true, managed: false, paused: false, ...descriptorFields(candidateDescriptors()[0]), ancestry: "unknown", inManagedTree: false, reason: "launcher-missing" };
   }
 
   /**

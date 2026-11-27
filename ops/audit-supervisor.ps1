@@ -109,6 +109,7 @@ $sd = Join-Path $env:LOCALAPPDATA 'Programs\DSH-Web-Command'
 $shim = Join-Path $sd 'dsh.cmd'
 if (-not (Test-Path -LiteralPath $shim)) { Fail "shim missing: $shim" }
 elseif (-not (Get-Content -LiteralPath $shim -Raw).Contains('DSH_FIXED_WEB_SHIM_V1')) { Fail 'shim marker missing' }
+if (-not (Test-Path -LiteralPath (Join-Path $sd 'dsh-shim.ps1'))) { Fail 'shim helper missing' }
 if (-not (Test-Path -LiteralPath (Join-Path $sd 'shim-targets.json'))) { Fail 'shim-targets.json missing' }
 $n = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_.Trim().TrimEnd('\') -ieq $sd.TrimEnd('\') }).Count
 if ($n -ne 1) { Fail "PATH shim entries: $n (expected 1)" }
