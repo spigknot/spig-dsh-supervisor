@@ -65,7 +65,11 @@ if ($launchers.Count -ne 1) {
 if ($supervisor) {
   try {
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$supervisor.pid)"
-    $expected = [DateTimeOffset]::Parse($supervisor.startTimeUtc, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+    $expected = if ($supervisor.startTimeUtc -is [datetime]) {
+      $supervisor.startTimeUtc.ToUniversalTime()
+    } else {
+      [DateTimeOffset]::Parse([string]$supervisor.startTimeUtc, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+    }
     if ([Math]::Abs((([datetime]$proc.CreationDate).ToUniversalTime() - $expected).TotalSeconds) -gt 1) { Fail 'supervisor.json pid/creation mismatch' }
   } catch { Fail 'cannot verify supervisor creation time' }
 }
@@ -76,7 +80,8 @@ if ($web -and ($owners.Count -ne 1 -or $owners[0] -ne [int]$web.pid)) {
   Fail "port 3080 owner mismatch (owners: $($owners -join ','), wrapper: $($web.pid))"
 }
 if ($web) {
-  $wrapper = @($all | Where-Object ProcessId -eq [int]$web.pid)
+  $webPid = [int]$web.pid
+  $wrapper = @($all | Where-Object { $_.ProcessId -eq $webPid })
   if ($wrapper.Count -ne 1 -or $wrapper[0].CommandLine.IndexOf($W, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
     Fail 'no live process matches the staged wrapper path'
   }
