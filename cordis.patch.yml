@@ -1,0 +1,7 @@
+# spig-dsh-supervisor — Windows logon supervision for DeepSeek Harness.
+# Mounts the supervisor host orchestrator. No FTS5, providers, or picker here:
+# the directory picker overlay belongs to the child Web process (passed via
+# --patch by dsh-navegador.mjs), not to the global profile.
+- insert:
+    - id: spig-dsh-supervisor
+      name: spig-dsh-supervisor

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Spig Supervisor",
+    "description": "Supervisão de logon do Windows, runtime staged e controles de reinício para o DeepSeek Harness.",
+    "detail": "docs/ARCHITECTURE.md"
+  }
+}

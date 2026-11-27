@@ -1,0 +1,67 @@
+{
+  "name": "spig-dsh-supervisor",
+  "version": "1.0.0",
+  "description": "Windows logon supervision, staged browser runtime and restart controls for DeepSeek Harness.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "icon": "./icon.svg",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src",
+    "ops",
+    "autostart/dsh-navegador.mjs",
+    "autostart/local-web-proxy.mjs",
+    "autostart/dsh-picker-browse.patch.yml",
+    "autostart/dsh-autostart/LICENSE",
+    "autostart/dsh-autostart/README.md",
+    "autostart/dsh-autostart/control-dsh.cmd",
+    "autostart/dsh-autostart/dsh-control.ps1",
+    "autostart/dsh-autostart/dsh-web-launcher.ps1",
+    "autostart/dsh-autostart/install-control-shortcut.ps1",
+    "autostart/dsh-autostart/install-supervisor.ps1",
+    "autostart/dsh-autostart/setup.cmd",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "docs/ARCHITECTURE.md",
+    "docs/CUTOVER.md",
+    "locale"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1 || ^4.0.6-alpha.1",
+    "@deepseek-ai/dsh-home-paths": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0"
+  }
+}
