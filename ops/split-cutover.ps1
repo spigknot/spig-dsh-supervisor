@@ -262,9 +262,9 @@ switch ($Action) {
     $newListener = Get-Port3080Owner
     $newWeb = Read-VerifiedPid (Join-Path $SNew 'run\dsh-web.json')
     if (-not $newWeb -or $newListener -ne $newWeb) { Write-Journal 'rolling-back' @{ reason = 'owner-mismatch' }; Write-Error 'port 3080 is not owned by the new wrapper' -ErrorAction Continue; exit 4 }
-    $receipt = [ordered]@{ at = ([DateTime]::UtcNow.ToString('o')); newWrapperPid = $newWeb; bindMode = $bindMode; health = 'ok' }
-    ($receipt | ConvertTo-Json) | Set-Content -LiteralPath $Receipt -Encoding UTF8
-    Write-Journal 'committed' $receipt
+    $receiptData = [ordered]@{ at = ([DateTime]::UtcNow.ToString('o')); newWrapperPid = $newWeb; bindMode = $bindMode; health = 'ok' }
+    ($receiptData | ConvertTo-Json) | Set-Content -LiteralPath $Receipt -Encoding UTF8
+    Write-Journal 'committed' $receiptData
     Disable-ScheduledTask -TaskPath '\' -TaskName "DSH Split Recovery $Transaction" -ErrorAction SilentlyContinue | Out-Null
     Write-Output "committed transaction $Transaction"
   }
