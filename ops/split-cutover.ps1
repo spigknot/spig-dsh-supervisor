@@ -16,7 +16,8 @@ param(
   [string]$Action,
   [Parameter(Mandatory = $true)][string]$DshHome,
   [Parameter(Mandatory = $true)][string]$Transaction,
-  [string]$SupervisorRepo = ''
+  [string]$SupervisorRepo = '',
+  [switch]$ManualRollback
 )
 
 $ErrorActionPreference = 'Stop'
@@ -194,6 +195,7 @@ switch ($Action) {
     $inside = Test-InsideTree (@($oldWeb, $oldSup) | Where-Object { $_ })
     if ($null -eq $inside -or $inside -eq $true) { Write-Journal 'refused' @{ reason = 'inconclusive-or-inside-tree' }; Write-Error 'refusing: inconclusive ancestry or running inside a target tree' -ErrorAction Continue; exit 6 }
     Write-Journal 'stopping-old' @{}
+    Disable-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null
     $oldStop = & $powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $oldLauncher -Stop -StateDir $POld
     $deadline = (Get-Date).AddSeconds(20)
     do {
@@ -246,6 +248,7 @@ switch ($Action) {
     ($manifest | ConvertTo-Json -Depth 4) + "`n" | Set-Content -LiteralPath (Join-Path $newRuntime 'manifest.json') -Encoding UTF8
     $newInstaller = Join-Path $newRuntime 'dsh-autostart\install-supervisor.ps1'
     $bindMode = if ($snapshot.oldBindMode -in @('loopback', 'lan-tailscale')) { [string]$snapshot.oldBindMode } else { 'lan-tailscale' }
+    $env:DSH_HOME = $DshHome
     & $powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $newInstaller -Action Install -StateDir $SNew -BindMode $bindMode
     if ($LASTEXITCODE -ne 0) { Write-Journal 'rolling-back' @{ reason = 'install-failed' }; Write-Error 'new supervisor install failed' -ErrorAction Continue; exit 5 }
     if ($null -ne $snapshot.oldPreference) {
@@ -262,10 +265,15 @@ switch ($Action) {
     $receipt = [ordered]@{ at = ([DateTime]::UtcNow.ToString('o')); newWrapperPid = $newWeb; bindMode = $bindMode; health = 'ok' }
     ($receipt | ConvertTo-Json) | Set-Content -LiteralPath $Receipt -Encoding UTF8
     Write-Journal 'committed' $receipt
+    Disable-ScheduledTask -TaskPath '\' -TaskName "DSH Split Recovery $Transaction" -ErrorAction SilentlyContinue | Out-Null
     Write-Output "committed transaction $Transaction"
   }
 
   'Recover' {
+    if ((Test-Path -LiteralPath $Receipt) -and -not $ManualRollback) {
+      Write-Output "transaction $Transaction already committed; skipping watchdog recovery"
+      exit 0
+    }
     $snapshot = $null
     try { $snapshot = Get-Content -LiteralPath (Join-Path $TxnDir 'snapshot.json') -Raw | ConvertFrom-Json } catch {}
     if (-not $snapshot) { Write-Journal 'manual-required' @{ reason = 'no-snapshot' }; Write-Error 'no snapshot: manual recovery required' -ErrorAction Continue; exit 4 }
@@ -298,7 +306,7 @@ switch ($Action) {
   'QueueRollback' {
     if (-not (Test-Path -LiteralPath $Journal)) { Write-Error 'unknown transaction: journal missing' -ErrorAction Continue; exit 2 }
     $userId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $recArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$WorkerCopy`" -Action Recover -DshHome `"$DshHome`" -Transaction $Transaction"
+    $recArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$WorkerCopy`" -Action Recover -DshHome `"$DshHome`" -Transaction $Transaction -ManualRollback"
     $recAction = New-ScheduledTaskAction -Execute $powershell -Argument $recArgs -WorkingDirectory $TxnDir
     $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
