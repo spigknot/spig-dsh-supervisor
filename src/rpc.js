@@ -21,8 +21,26 @@ function readEnvelope(body) {
   return { type: "client-request", rpcId: body.rpcId, method: body.method, payload: body.payload };
 }
 
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function rpcError(code, message, details = {}) {
+  return {
+    ok: false,
+    error: {
+      code: String(code),
+      message: String(message),
+      details: isRecord(details) ? details : {},
+    },
+  };
+}
+
 function serverResponse(rpcId, result) {
-  return Response.json({ type: "server-response", rpcId, result });
+  const normalized = result && result.ok === false && isRecord(result.error)
+    ? rpcError(result.error.code, result.error.message, result.error.details)
+    : result;
+  return Response.json({ type: "server-response", rpcId, result: normalized });
 }
 
 function strictObject(payload) {
@@ -35,7 +53,7 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
   try {
     const blocked = typeof deps?.conflictCheck === "function" ? deps.conflictCheck() : null;
     if (blocked && endpoint !== "status" && endpoint !== "get" && endpoint !== "querySupervisor") {
-      return { ok: false, error: { code: "supervisor/conflict", message: blocked.message ?? "Supervised startup is managed by a conflicting plugin generation." } };
+      return rpcError("supervisor/conflict", blocked.message ?? "Supervised startup is managed by a conflicting plugin generation.");
     }
     switch (endpoint) {
       case "get": {
@@ -44,38 +62,28 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
       case "update": {
         const body = strictObject(payload);
         if (body === null || typeof body.restartButton !== "boolean") {
-          return {
-            ok: false,
-            error: { code: "supervisor/bad-request", message: "update requires { restartButton: boolean }" },
-          };
+          return rpcError("supervisor/bad-request", "update requires { restartButton: boolean }");
         }
         const settings = await deps.store.update({ restartButton: body.restartButton });
         return { ok: true, value: { settings } };
       }
       case "status": {
-        const status = await deps.startup.getStatus();
-        const ownership = typeof deps.getOwnership === "function" ? await deps.getOwnership() : null;
+        const [status, ownership] = await Promise.all([
+          deps.startup.getStatus(),
+          typeof deps.getOwnership === "function" ? deps.getOwnership() : Promise.resolve(null),
+        ]);
         return { ok: true, value: { ...status, ...(ownership ? { ownership: ownership.ownership ?? ownership, ownershipReason: ownership.reason ?? null } : {}) } };
       }
       case "setStartup": {
         const body = strictObject(payload);
         if (body === null || typeof body.enabled !== "boolean") {
-          return {
-            ok: false,
-            error: { code: "supervisor/bad-request", message: "setStartup requires { enabled: boolean, bindMode?: 'loopback' | 'lan-tailscale' }" },
-          };
+          return rpcError("supervisor/bad-request", "setStartup requires { enabled: boolean, bindMode?: 'loopback' | 'lan-tailscale' }");
         }
         if (body.bindMode !== undefined && body.bindMode !== "loopback" && body.bindMode !== "lan-tailscale") {
-          return {
-            ok: false,
-            error: { code: "supervisor/bad-request", message: "bindMode must be 'loopback' or 'lan-tailscale'" },
-          };
+          return rpcError("supervisor/bad-request", "bindMode must be 'loopback' or 'lan-tailscale'");
         }
         if (body.enabled !== true && body.bindMode !== undefined) {
-          return {
-            ok: false,
-            error: { code: "supervisor/bad-request", message: "bindMode is only accepted together with enabled: true" },
-          };
+          return rpcError("supervisor/bad-request", "bindMode is only accepted together with enabled: true");
         }
         try {
           if (body.enabled === true && body.bindMode !== undefined) {
@@ -86,13 +94,10 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
             const current = await deps.startup.getStatus().catch(() => null);
             if (current && current.installed === true && typeof current.bindMode === "string"
               && current.bindMode !== body.bindMode) {
-              return {
-                ok: false,
-                error: {
-                  code: "supervisor/maintenance-required",
-                  message: `Startup is installed with bindMode "${current.bindMode}". Disable startup first, then enable it again with bindMode "${body.bindMode}".`,
-                },
-              };
+              return rpcError(
+                "supervisor/maintenance-required",
+                `Startup is installed with bindMode "${current.bindMode}". Disable startup first, then enable it again with bindMode "${body.bindMode}".`,
+              );
             }
           }
           const status = await deps.startup.setEnabled(body.enabled, body.bindMode !== undefined ? { bindMode: body.bindMode } : {});
@@ -100,7 +105,7 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (/another mode|already installed|maintenance/i.test(message)) {
-            return { ok: false, error: { code: "supervisor/maintenance-required", message } };
+            return rpcError("supervisor/maintenance-required", message);
           }
           throw error;
         }
@@ -114,19 +119,10 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
         return { ok: true, value: result };
       }
       default:
-        return {
-          ok: false,
-          error: { code: "supervisor/not-found", message: `unknown endpoint "${endpoint}"` },
-        };
+        return rpcError("supervisor/not-found", `unknown endpoint "${endpoint}"`);
     }
   } catch (error) {
-    return {
-      ok: false,
-      error: {
-        code: "supervisor/error",
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
+    return rpcError("supervisor/error", error instanceof Error ? error.message : String(error));
   }
 }
 

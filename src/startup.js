@@ -196,6 +196,24 @@ async function queryScheduledTask(taskName) {
   }
 }
 
+async function runScheduledTask(taskName) {
+  if (process.platform !== "win32") {
+    return { ok: false, reason: "unsupported" };
+  }
+  try {
+    await execFileAsync(
+      "schtasks.exe",
+      ["/Run", "/TN", taskName],
+      { windowsHide: true, timeout: 5000 },
+    );
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export function createStartupController(options = {}) {
   const { onWarn } = options;
   const stateDir = options.stateDir || options.autostartDir || defaultAutostartStateDir(options.dshHomePath, onWarn);
@@ -368,14 +386,51 @@ export function createStartupController(options = {}) {
    * Fire-and-forget by design: the HTTP response may never flush. The client
    * polls `/__dsh_health` (down, then back up) instead of awaiting us.
    */
+  const querySupervisorFn = typeof options._querySupervisor === "function" ? options._querySupervisor : querySupervisor;
+  const queryTaskFn = typeof options._queryTask === "function" ? options._queryTask : queryScheduledTask;
+  const startTaskFn = typeof options._startTask === "function" ? options._startTask : runScheduledTask;
+  const exitFn = typeof options._exit === "function" ? options._exit : () => process.exit(0);
+  const recoveryTimeoutMs = Number.isFinite(options._recoveryTimeoutMs) ? options._recoveryTimeoutMs : 6000;
+  const recoveryPollMs = Number.isFinite(options._recoveryPollMs) ? options._recoveryPollMs : 500;
+
+  async function tryRecoverSupervisor(current) {
+    const task = await queryTaskFn(taskName);
+    if (!task?.installed) {
+      logAttempt(stateDir, `recover-skipped: scheduled task "${taskName}" is not installed`);
+      return { supervisor: current, recovered: false };
+    }
+    logAttempt(stateDir, `recover: starting scheduled task "${taskName}" because supervisor is not running`);
+    const started = await startTaskFn(taskName);
+    if (!started?.ok) {
+      logAttempt(stateDir, `recover-failed: could not start task "${taskName}": ${started?.reason ?? "unknown"}`);
+      return { supervisor: current, recovered: false };
+    }
+    const deadline = Date.now() + recoveryTimeoutMs;
+    let latest = current;
+    while (Date.now() < deadline) {
+      await sleep(recoveryPollMs);
+      latest = await querySupervisorFn();
+      if (latest.paused) {
+        logAttempt(stateDir, "recover-aborted: automatic restart became paused");
+        return { supervisor: latest, recovered: false };
+      }
+      if (latest.supervisorRunning) {
+        logAttempt(stateDir, `recover: supervisor is now running for pid ${latest.dshPid ?? "-"}`);
+        return { supervisor: latest, recovered: true };
+      }
+    }
+    logAttempt(stateDir, `recover-timeout: supervisor did not come up within ${recoveryTimeoutMs}ms`);
+    return { supervisor: latest, recovered: false };
+  }
+
   async function requestRestart() {
-    if (process.platform !== "win32") {
+    if (process.platform !== "win32" && typeof options._querySupervisor !== "function") {
       throw new Error("Harness restart is only supported on Windows");
     }
-    if (!candidateDescriptors().some(desc => existsSync(desc.scriptPath))) {
+    if (typeof options._querySupervisor !== "function" && !candidateDescriptors().some(desc => existsSync(desc.scriptPath))) {
       throw new Error("autostart launcher script not found");
     }
-    const supervisor = await querySupervisor();
+    let supervisor = await querySupervisorFn();
     logAttempt(stateDir, `request mode=${supervisor.managed ? "managed" : "unmanaged"} paused=${supervisor.paused} supervised=${supervisor.supervisorRunning} inTree=${supervisor.inManagedTree} dir=${supervisor.dir} pid=${supervisor.dshPid ?? "-"} reason=${supervisor.reason ?? "-"}`);
     if (supervisor.paused) {
       const err = new Error("Automatic restart is paused. Resume it first (Spig Supervisor → Startup).");
@@ -385,10 +440,21 @@ export function createStartupController(options = {}) {
     if (!supervisor.managed) {
       return { mode: "unmanaged", supervisor };
     }
+    let recoveredSupervisor = false;
+    if (!supervisor.supervisorRunning) {
+      const recovery = await tryRecoverSupervisor(supervisor);
+      supervisor = recovery.supervisor;
+      recoveredSupervisor = recovery.recovered;
+      if (supervisor.paused) {
+        const err = new Error("Automatic restart is paused. Resume it first (Spig Supervisor → Startup).");
+        logAttempt(stateDir, `refused: ${err.message}`);
+        throw err;
+      }
+    }
     if (supervisor.inManagedTree && supervisor.supervisorRunning) {
       logAttempt(stateDir, `suicide: exiting host so the supervisor reboots wrapper pid ${supervisor.dshPid}`);
-      setTimeout(() => process.exit(0), 500);
-      return { mode: "supervisor", method: "suicide", supervisor };
+      setTimeout(() => exitFn(), 500);
+      return { mode: "supervisor", method: "suicide", supervisor, ...(recoveredSupervisor ? { recoveredSupervisor: true } : {}) };
     }
     if (!supervisor.inManagedTree && supervisor.supervisorRunning) {
       // Different instance than this host: we are OUTSIDE its tree, so a
@@ -406,7 +472,7 @@ export function createStartupController(options = {}) {
       });
       child.unref();
       logAttempt(stateDir, `spawned -Restart via ${supervisor.dir} (child pid ${child.pid ?? "?"})`);
-      return { mode: "supervisor", method: "remote-restart", supervisor, spawnPid: child.pid ?? null };
+      return { mode: "supervisor", method: "remote-restart", supervisor, spawnPid: child.pid ?? null, ...(recoveredSupervisor ? { recoveredSupervisor: true } : {}) };
     }
     const err = new Error("Managed harness found, but no live supervisor to reboot it. Restart it from a terminal.");
     logAttempt(stateDir, `refused: ${err.message}`);

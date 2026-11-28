@@ -454,6 +454,71 @@ test('requestRestart refuses without a staged launcher, offline-safe', async t =
 	await assert.rejects(ctl.requestRestart(), /launcher script not found|only supported on Windows/);
 });
 
+test('requestRestart auto-recovers a stopped supervisor via the scheduled task before suicide', async t => {
+	const dir = temp(t);
+	let queries = 0;
+	const startedTasks = [];
+	let exited = false;
+	const ctl = startup.createStartupController({
+		stateDir: dir,
+		_recoveryTimeoutMs: 200,
+		_recoveryPollMs: 10,
+		_queryTask: async () => ({ supported: true, installed: true, state: 'Ready' }),
+		_startTask: async (name) => { startedTasks.push(name); return { ok: true }; },
+		_querySupervisor: async () => {
+			queries += 1;
+			return {
+				supported: true,
+				managed: true,
+				paused: false,
+				supervisorRunning: queries >= 2,
+				inManagedTree: true,
+				dshPid: 12345,
+				dir,
+			};
+		},
+		_exit: () => { exited = true; },
+	});
+	const res = await ctl.requestRestart();
+	assert.equal(res.mode, 'supervisor');
+	assert.equal(res.method, 'suicide');
+	assert.equal(res.recoveredSupervisor, true);
+	assert.deepEqual(startedTasks, [startup.DEFAULT_TASK_NAME]);
+	assert.equal(exited, false, 'exit is scheduled asynchronously so the RPC response can flush');
+	await new Promise(resolve => setTimeout(resolve, 600));
+	assert.equal(exited, true);
+});
+
+test('requestRestart refuses when recovery cannot revive supervisor and never recovers when paused', async t => {
+	const dir = temp(t);
+	let starts = 0;
+	const deadCtl = startup.createStartupController({
+		stateDir: dir,
+		_recoveryTimeoutMs: 50,
+		_recoveryPollMs: 10,
+		_queryTask: async () => ({ supported: true, installed: true, state: 'Ready' }),
+		_startTask: async () => { starts += 1; return { ok: true }; },
+		_querySupervisor: async () => ({
+			supported: true, managed: true, paused: false, supervisorRunning: false, inManagedTree: true, dshPid: 12345, dir,
+		}),
+		_exit: () => { throw new Error('must not exit without live supervisor'); },
+	});
+	await assert.rejects(deadCtl.requestRestart(), /no live supervisor/);
+	assert.equal(starts, 1);
+
+	let pausedStarts = 0;
+	const pausedCtl = startup.createStartupController({
+		stateDir: dir,
+		_queryTask: async () => ({ supported: true, installed: true, state: 'Ready' }),
+		_startTask: async () => { pausedStarts += 1; return { ok: true }; },
+		_querySupervisor: async () => ({
+			supported: true, managed: true, paused: true, supervisorRunning: false, inManagedTree: true, dshPid: 12345, dir,
+		}),
+	});
+	await assert.rejects(pausedCtl.requestRestart(), /paused/i);
+	assert.equal(pausedStarts, 0);
+});
+
 test('state dir defaults to the supervisor plugin tree, never the toolkit tree', () => {
 	const seen = [];
 	const fakeHome = (a, b, c) => { seen.push([a, b, c]); return `H:${a}/${b}/${c}`; };

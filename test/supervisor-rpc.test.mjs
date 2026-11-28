@@ -99,3 +99,26 @@ test('conflict mode blocks mutations but keeps reads', async () => {
 	assert.equal((await dispatchSupervisorRpc(deps, 'status', {})).ok, true);
 	assert.equal((await dispatchSupervisorRpc(deps, 'querySupervisor', {})).ok, true);
 });
+
+test('every error response includes a record error.details matching DSH server-response schema', async () => {
+	const assertValidFailure = (res, expectedCode) => {
+		assert.equal(res.ok, false);
+		assert.equal(res.error.code, expectedCode);
+		assert.equal(typeof res.error.message, 'string');
+		assert.equal(typeof res.error.details, 'object');
+		assert.notEqual(res.error.details, null);
+		assert.equal(Array.isArray(res.error.details), false);
+	};
+	const throwing = fakeDeps({
+		startup: {
+			async requestRestart() { throw new Error('no live supervisor'); },
+		},
+	});
+	const restarted = await dispatchSupervisorRpc(throwing, 'restart', {});
+	assertValidFailure(restarted, 'supervisor/error');
+	assert.equal(restarted.error.message, 'no live supervisor');
+	assertValidFailure(await dispatchSupervisorRpc(fakeDeps(), 'update', { restartButton: 'bad' }), 'supervisor/bad-request');
+	assertValidFailure(await dispatchSupervisorRpc(fakeDeps(), 'nope', {}), 'supervisor/not-found');
+	const conflicted = fakeDeps({ conflictCheck: () => ({ message: 'conflict' }) });
+	assertValidFailure(await dispatchSupervisorRpc(conflicted, 'restart', {}), 'supervisor/conflict');
+});
