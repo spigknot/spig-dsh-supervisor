@@ -71,7 +71,14 @@ function Read-CanonicalTask {
     $actions = @($task.Actions)
     if ($actions.Count -ne 1 -or $task.State -notin @('Ready', 'Running')) { return $null }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($task.Principal.LogonType -ne 'Interactive' -or $task.Principal.UserId -notin @($identity.Name, $identity.User.Value)) { return $null }
+    if ($task.Principal.LogonType -ne 'Interactive') { return $null }
+    if ($task.Principal.UserId -notin @($identity.Name, $identity.User.Value)) {
+      # The CIM projection may omit the domain. Never trust a short name alone.
+      if ($task.Principal.UserId -ne ($identity.Name -split '\\')[-1]) { return $null }
+      [xml]$definition = Export-ScheduledTask -TaskPath '\' -TaskName 'DSH Browser Supervisor' -ErrorAction Stop
+      $principals = @($definition.Task.Principals.Principal)
+      if ($principals.Count -ne 1 -or [string]$principals[0].UserId -ne $identity.User.Value) { return $null }
+    }
     $action = $actions[0]
     $runner = Join-Path $state 'run\dsh-web-launcher-hidden.vbs'
     $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'

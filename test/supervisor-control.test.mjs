@@ -47,7 +47,7 @@ function fixture(t) {
     if (result.error) throw result.error;
     return result;
   }
-  function dispatch(action, { workingDirectory = stage, extraArgs = '', taskLauncher = join(stage, 'dsh-web-launcher.ps1'), taskState = state, ancestry } = {}) {
+  function dispatch(action, { shortName = false, xmlSid = '$identity.User.Value', workingDirectory = stage, extraArgs = '', taskLauncher = join(stage, 'dsh-web-launcher.ps1'), taskState = state, ancestry } = {}) {
     const probe = join(root, 'scheduler-fixture.ps1');
     const runner = join(state, 'run', 'dsh-web-launcher-hidden.vbs');
     mkdirSync(join(state, 'run'), { recursive: true });
@@ -60,6 +60,8 @@ function fixture(t) {
       `$env:DSH_TEST_TRACKED_PID = ${ancestry ? "'8123'" : "''"}`,
       `$global:task = @{ TaskName = 'DSH Browser Supervisor'; TaskPath = '\\'; State = 'Ready'; Principal = @{ LogonType = 'Interactive'; UserId = $identity.Name }; Actions = @(@{ Execute = (Join-Path $env:SystemRoot 'System32\\wscript.exe'); WorkingDirectory = ${q(workingDirectory)}; Arguments = ${q(taskArgs)} }) }`,
       `function global:Get-ScheduledTask { param($TaskPath,$TaskName) if ($TaskPath -ne '\\' -or $TaskName -ne $global:task.TaskName) { throw 'unexpected task lookup' }; return $global:task }`,
+      ...(shortName ? ['$global:task.Principal.UserId = $env:USERNAME', `$global:xmlSid = ${xmlSid}`] : []),
+      'function global:Export-ScheduledTask { param($TaskPath,$TaskName) return "<Task><Principals><Principal><UserId>$global:xmlSid</UserId></Principal></Principals></Task>" }',
       'function global:Start-ScheduledTask { param($InputObject) if ($InputObject -ne $global:task) { throw "wrong task" }; [Console]::Out.WriteLine("started verified task") }',
       'function global:Register-ScheduledTask { throw "unexpected task registration" }',
       'function global:Stop-ScheduledTask { throw "unexpected task stop" }',
@@ -87,6 +89,13 @@ function fixture(t) {
   }
   return { root, home, state, stage, source, inherited, env, cmd, dispatch };
 }
+
+test('short scheduler account requires the current token SID in the task XML', winOnly, t => {
+  const f = fixture(t);
+  assert.equal(f.dispatch('Start', { shortName: true, xmlSid: "'S-1-5-18'" }).status, 4);
+  const own = f.dispatch('Start', { shortName: true });
+  assert.equal(own.status, 0, own.stderr);
+});
 
 test('checkout setup status invokes the staged launcher with canonical state and home', winOnly, t => {
   const f = fixture(t);
