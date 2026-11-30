@@ -125,7 +125,8 @@ switch ($Action) {
       'dsh-autostart/LICENSE', 'dsh-autostart/README.md', 'dsh-autostart/control-dsh.cmd',
       'dsh-autostart/dsh-control.ps1', 'dsh-autostart/dsh-web-launcher.ps1',
       'dsh-autostart/install-control-shortcut.ps1', 'dsh-autostart/install-supervisor.ps1',
-      'dsh-autostart/setup.cmd', 'dsh-navegador.mjs', 'dsh-picker-browse.patch.yml',
+      'dsh-autostart/profile-recovery.ps1', 'dsh-autostart/setup.cmd', 'dsh-autostart/supervisor-control.ps1',
+      'dsh-navegador.mjs', 'dsh-picker-browse.patch.yml',
       'local-web-proxy.mjs'
     )
     foreach ($rel in $requiredFiles) {
@@ -219,7 +220,8 @@ switch ($Action) {
       'dsh-autostart/LICENSE', 'dsh-autostart/README.md', 'dsh-autostart/control-dsh.cmd',
       'dsh-autostart/dsh-control.ps1', 'dsh-autostart/dsh-web-launcher.ps1',
       'dsh-autostart/install-control-shortcut.ps1', 'dsh-autostart/install-supervisor.ps1',
-      'dsh-autostart/setup.cmd', 'dsh-navegador.mjs', 'dsh-picker-browse.patch.yml',
+      'dsh-autostart/profile-recovery.ps1', 'dsh-autostart/setup.cmd', 'dsh-autostart/supervisor-control.ps1',
+      'dsh-navegador.mjs', 'dsh-picker-browse.patch.yml',
       'local-web-proxy.mjs'
     )
     $sha = [Security.Cryptography.SHA256]::Create()

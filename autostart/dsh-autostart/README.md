@@ -2,19 +2,21 @@
 
 This Windows supervisor is adapted from [Ghost011118/dsh-autostart](https://github.com/Ghost011118/dsh-autostart) (MIT). It launches this project's `dsh-navegador.mjs` wrapper, not a second direct `dsh web` instance.
 
-The wrapper keeps the existing authentication bridge and the `dsh-model-provider-label` profile plugin. It listens on port 3080 for localhost, the current private IPv4 subnet, and current Tailscale peers. The browser URL does not ask for the DSH token.
+The wrapper keeps the existing authentication bridge on port 3080. The browser URL does not ask for the DSH token. The default bind is loopback; private LAN and Tailscale access require the existing explicit `lan-tailscale` setting.
 
-`install-supervisor.ps1` installs `DSH Browser Supervisor` for the current user with an interactive logon token, triggered when that user signs in. This keeps DSH in the same Windows desktop session as the user, so native dialogs remain visible. It passes the owner's DSH profile, Node.js path, and Tailscale CLI path explicitly, and keeps the old `iniciar-harness.vbs` entry as a no-op. The supervisor survives idle periods and battery changes, restarts DSH after a process exit, and checks the proxy's private health route every 10 seconds after a three-minute startup grace. Three failed health checks restart the wrapper and its child process tree. Task Scheduler also retries the supervisor if it exits unexpectedly. The installer adds a small user-level `dsh` shim: `dsh web` opens this fixed endpoint, while other DSH commands still use the original desktop command.
+The staged `install-supervisor.ps1` installs `DSH Browser Supervisor` for the current user with an interactive logon trigger. The launcher distinguishes a running process from a ready Web server (`200 ok` from the owned bridge), increases the delay between repeated pre-readiness failures, and retains its startup grace before restarting an unhealthy process. Task Scheduler can restart the supervisor itself. The user-level `dsh` shim opens the fixed Web endpoint; other DSH commands still use the original Desktop command.
 
 ## Commands
 
-- `setup.cmd` — install or update the interactive logon task and start it now.
-- `setup.cmd -status` — show supervisor and DSH state.
-- `setup.cmd -restart` — restart the supervised DSH process.
-- `setup.cmd -pause` — leave DSH running but pause automatic restarts.
-- `setup.cmd -start` — resume automatic restarts.
-- `setup.cmd -stop` — stop DSH and pause automatic restarts.
-- `setup.cmd -control` — open the small control panel.
-- `setup.cmd -uninstall` — removes the logon task, command shim, and control shortcut; it leaves a running DSH process alone.
+These commands work without the browser. From a checkout they address the installed runtime, never start or install a second copy. For a custom installation home use `-DshHome <path>` on the checkout command.
 
-The task starts after the configured user signs in and runs only in that user's interactive session. The PC must remain awake, signed in, and connected to the network to serve other devices. Port 3080 listens on all IPv4 interfaces; the bridge accepts peers from the current private LAN subnet and Tailscale network, without asking browser users for the DSH token.
+- `setup.cmd -Status` — report supervisor, managed process and Web profile state without writes or a network request.
+- `setup.cmd -Status -ProbeHealth` — additionally check for the owned Web bridge and a direct `200 ok`.
+- `setup.cmd -Start` — resume the verified existing logon task; does not register a task.
+- `setup.cmd -Pause` — leave DSH running but pause automatic restarts.
+- `setup.cmd -Restart` / `setup.cmd -Stop` — restart / stop the tracked process from an external terminal after ownership and ancestry checks.
+- `setup.cmd -Control` — open the installed control panel.
+
+Enable or remove autostart in DSH's Supervisor settings. For out-of-band maintenance, use the staged installer from outside the DSH tree. Running `setup.cmd` without an action never installs anything.
+
+The supervisor keeps two checksummed Web profile checkpoints. It repairs only an entirely NUL-filled patch using one of those checkpoints, keeps the original bytes beside the patch and records whether a subsequent healthy boot was proved. If it cannot recover safely, inspect `-Status` and `logs` and repair the Web patch manually; do not reset the DSH profile.

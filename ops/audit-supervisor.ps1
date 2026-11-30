@@ -37,7 +37,7 @@ if (-not $task) {
   $action = $task.Actions[0]
   $argText = [string]$action.Arguments
   if ($argText -notmatch '(?i)-File') { Fail 'task action has no -File target' }
-  if ($argText -notmatch [regex]::Escape($L)) { Fail "task action does not point at staged launcher: $argText" }
+  if ($argText -notmatch [regex]::Escape($L)) { Fail 'task action does not point at the staged launcher' }
   if ($argText -notmatch '(?i)-StateDir') { Fail 'task action missing -StateDir' }
   if ($argText -notmatch '(?i)-DshHome') { Fail 'task action missing -DshHome' }
   if ($argText -notmatch '(?i)-BindMode') { Fail 'task action missing -BindMode' }

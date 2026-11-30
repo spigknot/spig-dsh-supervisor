@@ -36,7 +36,7 @@ function baselineAvailable() {
 	}
 }
 
-test('staged allowlist has exactly the 11 canonical files in canonical order', () => {
+test('staged allowlist has exactly the 13 canonical files in canonical order', () => {
 	assert.deepEqual([...AUTOSTART_RUNTIME_FILES], [
 		'dsh-autostart/LICENSE',
 		'dsh-autostart/README.md',
@@ -45,7 +45,9 @@ test('staged allowlist has exactly the 11 canonical files in canonical order', (
 		'dsh-autostart/dsh-web-launcher.ps1',
 		'dsh-autostart/install-control-shortcut.ps1',
 		'dsh-autostart/install-supervisor.ps1',
+		'dsh-autostart/profile-recovery.ps1',
 		'dsh-autostart/setup.cmd',
+		'dsh-autostart/supervisor-control.ps1',
 		'dsh-navegador.mjs',
 		'dsh-picker-browse.patch.yml',
 		'local-web-proxy.mjs',
@@ -55,14 +57,17 @@ test('staged allowlist has exactly the 11 canonical files in canonical order', (
 	}
 });
 
-// S2 hardening intentionally diverges three files from the pre-split baseline:
-// the wrapper (strict loopback default), the installer (owned-resource Remove,
-// portable shim), and the control panel (-ShimDispatch). Everything else must
-// stay byte-identical so behavior of the launcher, proxy, and controls cannot
-// drift silently.
+// These paths intentionally diverge from, or postdate, the pre-split
+// baseline: bind policy, staged-only controls, and Web profile recovery.
 const HARDENED = new Set([
+	'dsh-autostart/README.md',
+	'dsh-autostart/control-dsh.cmd',
 	'dsh-autostart/dsh-control.ps1',
+	'dsh-autostart/dsh-web-launcher.ps1',
 	'dsh-autostart/install-supervisor.ps1',
+	'dsh-autostart/profile-recovery.ps1',
+	'dsh-autostart/setup.cmd',
+	'dsh-autostart/supervisor-control.ps1',
 	'dsh-navegador.mjs',
 ]);
 

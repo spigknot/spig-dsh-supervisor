@@ -33,10 +33,11 @@
   BOM situation on a system with a non-UTF-8 (e.g. GBK) locale.
 #>
 # Adapted from https://github.com/Ghost011118/dsh-autostart (MIT).
+[CmdletBinding(PositionalBinding = $false)]
 param(
   [int]$Port = 3080,
   [string]$BindHost = '',
-  [int]$RestartDelay = 2,
+  [ValidateRange(1, 60)][int]$RestartDelay = 2,
   [ValidateRange(2, 300)][int]$UpdateCheckInterval = 5,
   [string]$StateDir = '',
   [string]$LogDir = '',
@@ -53,13 +54,16 @@ param(
   [switch]$Pause,
   [switch]$Start,
   [switch]$Restart,
-  [switch]$Status
+  [switch]$Status,
+  [switch]$ProbeHealth,
+  [ValidatePattern('^[a-f0-9]{64}$')][string]$CheckpointHash
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $DshUserProfile) { $DshUserProfile = $env:USERPROFILE }
 $script:DshUserProfile = [IO.Path]::GetFullPath($DshUserProfile)
 $script:DshLocalAppData = Join-Path $script:DshUserProfile 'AppData\Local'
+if (-not $DshHome -and $env:DSH_HOME) { $DshHome = $env:DSH_HOME }
 if (-not $DshHome) { $DshHome = Join-Path $script:DshUserProfile '.dsh' }
 $script:DshHome = [IO.Path]::GetFullPath($DshHome)
 $script:BindMode = $BindMode
@@ -77,9 +81,12 @@ if (-not $ChildCmd) {
 }
 if (-not $ChildArgs) { $ChildArgs = '"' + $script:WrapperPath + '" --no-open' }
 $script:SupervisesBrowserWrapper = $ChildArgs -match '(?i)dsh-navegador\.mjs'
-if (-not $StateDir -and $env:DSH_AUTOSTART_STATE_DIR) { $StateDir = $env:DSH_AUTOSTART_STATE_DIR }
-if (-not $StateDir) { $StateDir = $PSScriptRoot }
-$script:StateDir = [IO.Path]::GetFullPath($StateDir)
+$canonicalState = Join-Path $script:DshHome 'plugins\spig-dsh-supervisor\autostart'
+if (-not $StateDir) { $StateDir = $canonicalState }
+$script:StateDir = [IO.Path]::GetFullPath($StateDir).TrimEnd('\', '/')
+$expectedStage = Join-Path $script:StateDir 'runtime\dsh-autostart'
+$isStaged = $PSScriptRoot -ieq $expectedStage
+$script:UseProfileRecovery = $isStaged -and $script:StateDir -ieq $canonicalState -and $Port -eq 3080 -and -not $PSBoundParameters.ContainsKey('ChildCmd') -and -not $PSBoundParameters.ContainsKey('ChildArgs')
 if (-not $LogDir) { $LogDir = Join-Path $script:StateDir 'logs' }
 $LogDir = [IO.Path]::GetFullPath($LogDir)
 $runDir = Join-Path $script:StateDir 'run'
@@ -88,6 +95,14 @@ $stateFile = Join-Path $runDir 'dsh-web.json'
 $stopFile = Join-Path $runDir 'pause.sentinel'
 $legacyStopFile = Join-Path $runDir 'stop.sentinel'
 $supervisorFile = Join-Path $runDir 'supervisor.json'
+$recoveryScript = Join-Path $PSScriptRoot 'profile-recovery.ps1'
+$profilePaths = $null
+try {
+  if (Test-Path -LiteralPath $recoveryScript -PathType Leaf) {
+    . $recoveryScript
+    $profilePaths = Get-ProfileRecoveryPaths $script:DshHome $script:StateDir
+  }
+} catch { } # A broken recovery helper must not block ordinary startup or Status.
 $stampName = Get-Date -Format 'yyyyMMdd-HHmmss'
 $logFile  = Join-Path $LogDir "launcher-$stampName-$PID.log"
 # Locate the dsh bin.js. Prefer resolving the `dsh` shim (cmd/ps1) on PATH,
@@ -170,9 +185,10 @@ function Test-IsDshWebProcess([int]$processId) {
 
 function Test-IsBrowserWrapperProcess([int]$processId) {
   $line = Get-ProcessCommandLine $processId
-  if ($line) { return $line.IndexOf($script:WrapperPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
-  $process = Get-ProcessInfo $processId
-  return ($process -and $process.Name -ieq 'node.exe' -and (Find-PortOwner $Port) -eq $processId)
+  if (-not $line) { return $false }
+  $path = [regex]::Escape($script:WrapperPath)
+  $scriptArg = if ($script:WrapperPath -match '\s') { '"' + $path + '"' } else { '(?:"' + $path + '"|' + $path + ')' }
+  return $line -match ('(?i)^(?:"[^"]+"|\S+)\s+' + $scriptArg + '(?:\s|$)')
 }
 
 function Get-ManagedPid {
@@ -192,12 +208,12 @@ function Get-ManagedPid {
       $created = Get-ProcessCreationUtc $processId
       if (-not $created -or [Math]::Abs(($created - $expected).TotalSeconds) -gt 1) { return $null }
     } catch { return $null }
-    if ([string]$record.kind -eq 'custom') {
-      if ($script:SupervisesBrowserWrapper -and -not (Test-IsBrowserWrapperProcess $processId)) { return $null }
-    } elseif (-not (Test-IsDshWebProcess $processId)) { return $null }
+    if ($script:SupervisesBrowserWrapper) {
+      if ($record.kind -ne 'custom' -or -not (Test-IsBrowserWrapperProcess $processId)) { return $null }
+    } elseif ($record.kind -ne 'custom' -and -not (Test-IsDshWebProcess $processId)) { return $null }
     return $processId
   }
-  if (Test-Path $pidFile) {
+  if (-not $script:SupervisesBrowserWrapper -and (Test-Path $pidFile)) {
     try {
       $raw = (Get-Content $pidFile -Raw).Trim()
       if ($raw -match '^\d+$') {
@@ -258,6 +274,23 @@ function Find-PortOwner([int]$port) {
   return $null
 }
 
+function Get-ListenerSnapshot([int]$TargetPort) {
+  try {
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $TargetPort })
+    return @{ owners = @($listeners | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique) }
+  } catch { return $null }
+}
+
+function Test-ListenerAbsent([int]$TargetPort) {
+  # A failed lookup is not evidence the port is free for a profile repair.
+  $snapshot = Get-ListenerSnapshot $TargetPort
+  return ($snapshot -and $snapshot.owners.Count -eq 0)
+}
+
+function Get-RetryDelay([int]$BootFailures) {
+  return [int][Math]::Max($RestartDelay, [Math]::Min(60, $RestartDelay * [Math]::Pow(2, [Math]::Max(0, $BootFailures - 1))))
+}
+
 function Test-Paused { return ((Test-Path $stopFile) -or (Test-Path $legacyStopFile)) }
 function Set-Paused($reason) {
   Ensure-StateDirs
@@ -303,15 +336,75 @@ function Get-SupervisorProcess {
   return $proc
 }
 
+function Test-DshBrowserHealth {
+  $response = $null
+  try {
+    $request = [Net.HttpWebRequest]::Create(("http://127.0.0.1:{0}/__dsh_health" -f $Port))
+    $request.Method = 'GET'
+    $request.Timeout = 2500
+    $request.ReadWriteTimeout = 2500
+    $request.AllowAutoRedirect = $false
+    $request.Proxy = $null
+    $response = $request.GetResponse()
+    if ([int]$response.StatusCode -ne 200) { return $false }
+    $stream = $response.GetResponseStream()
+    return ($stream.ReadByte() -eq 111 -and $stream.ReadByte() -eq 107 -and $stream.ReadByte() -eq -1)
+  } catch { return $false }
+  finally { if ($response) { $response.Close() } }
+}
+
+function Get-OwnedBrowserHealth([int]$ProcessId) {
+  if (-not $script:SupervisesBrowserWrapper -or $ProcessId -le 0) { return 'not-ready' }
+  $listeners = Get-ListenerSnapshot $Port
+  if (-not $listeners) { return 'unknown' }
+  if ($listeners.owners.Count -ne 1 -or $listeners.owners[0] -ne $ProcessId) { return 'not-ready' }
+  if (-not (Test-DshBrowserHealth)) { return 'not-ready' }
+  $listeners = Get-ListenerSnapshot $Port
+  if (-not $listeners) { return 'unknown' }
+  if ($listeners.owners.Count -ne 1 -or $listeners.owners[0] -ne $ProcessId -or (Get-ManagedPid) -ne $ProcessId) { return 'unknown' }
+  return 'ready'
+}
+
+function Test-CheckpointCaller([int]$WrapperPid) {
+  if ($WrapperPid -le 0) { return $false }
+  $caller = Get-ProcessInfo $PID
+  if (-not $caller.ParentProcessId) { return $false }
+  $hostProcess = Get-ProcessInfo $caller.ParentProcessId
+  if ($hostProcess.ParentProcessId -ne $WrapperPid) { return $false }
+  $wrapper = Get-ProcessInfo $WrapperPid
+  if (-not $wrapper.CreationDate -or -not $hostProcess.CreationDate -or -not $caller.CreationDate) { return $false }
+  return ([DateTime]$wrapper.CreationDate -lt [DateTime]$hostProcess.CreationDate -and
+          [DateTime]$hostProcess.CreationDate -lt [DateTime]$caller.CreationDate)
+}
+
 # Controls deliberately run before DSH discovery so they remain available while
 # npm is replacing package files. Every control command returns quickly.
+if ($CheckpointHash) {
+  $managed = Get-ManagedPid
+  if (-not $script:UseProfileRecovery -or -not $profilePaths -or -not (Test-CheckpointCaller $managed) -or (Get-OwnedBrowserHealth $managed) -ne 'ready') {
+    Write-Output 'not-ready'; exit 0
+  }
+  $result = Save-ProfileCheckpoint $profilePaths $CheckpointHash 'successful-reload'
+  Write-Output $result
+  if ($result -eq 'writer-busy') { exit 75 }
+  exit 0
+}
 if ($Status) {
   $managed = Get-ManagedPid
   $supervisorRunning = [bool](Get-SupervisorProcess)
+  $webHealth = if ($ProbeHealth) { Get-OwnedBrowserHealth $managed } else { 'not-probed' }
   [ordered]@{ paused=[bool](Test-Paused); supervisorRunning=$supervisorRunning;
     dshRunning=[bool]$managed; dshPid=$managed; port=$Port; installDir=$PSScriptRoot;
-    stateDir=$script:StateDir; logDir=$LogDir } | ConvertTo-Json -Compress
+    stateDir=$script:StateDir; logDir=$LogDir;
+    healthOk=if ($webHealth -eq 'ready') { $true } elseif ($webHealth -eq 'not-ready') { $false } else { $null };
+    webHealth=$webHealth
+    profileRecovery=if ($profilePaths) { Get-ProfileRecoveryStatus $profilePaths } else { $null }
+  } | ConvertTo-Json -Depth 5 -Compress
   exit 0
+}
+if (-not $isStaged) {
+  [Console]::Error.WriteLine('Only the staged launcher may supervise or control DSH. Run setup.cmd with an explicit action to use the installed copy.')
+  exit 3
 }
 if ($Pause) {
   Set-Paused 'user-pause'
@@ -554,38 +647,38 @@ function Get-DshInstallFingerprint($binPath) {
   return ($parts -join ';')
 }
 
-function Test-DshBrowserHealth {
-  $response = $null
-  try {
-    $request = [Net.HttpWebRequest]::Create(("http://127.0.0.1:{0}/__dsh_health" -f $Port))
-    $request.Method = 'GET'
-    $request.Timeout = 5000
-    $request.ReadWriteTimeout = 5000
-    $request.Proxy = $null
-    $response = $request.GetResponse()
-    return ([int]$response.StatusCode -eq 200)
-  } catch { return $false }
-  finally { if ($response) { $response.Close() } }
-}
-
-function Wait-ChildExit($proc,$initialFingerprint) {
+function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
   $nextCheck = [DateTime]::UtcNow.AddSeconds($UpdateCheckInterval)
   $startupGraceUntil = [DateTime]::UtcNow.AddSeconds(180)
-  $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(10)
+  $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(3)
   $healthFailures = 0
   $pendingFingerprint = $null
+  $script:ChildWasReady = $false
   while ($proc) {
     if (Test-Paused) { return 'paused' }
     try { $proc.Refresh(); if ($proc.HasExited) { return 'exited' } } catch { return 'exited' }
-    if ($script:SupervisesBrowserWrapper -and [DateTime]::UtcNow -ge $startupGraceUntil -and
-        [DateTime]::UtcNow -ge $nextHealthCheck) {
-      $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(10)
-      if (Test-DshBrowserHealth) { $healthFailures = 0 }
-      else {
+    if ($script:SupervisesBrowserWrapper -and [DateTime]::UtcNow -ge $nextHealthCheck) {
+      $health = Get-OwnedBrowserHealth $proc.Id
+      if ($health -eq 'ready') {
+        if (-not $script:ChildWasReady) { Write-Log "verified browser readiness for pid $($proc.Id)" }
+        $script:ChildWasReady = $true
+        $healthFailures = 0
+        if ($BootHash) {
+          $checkpoint = Save-ProfileCheckpoint $profilePaths $BootHash 'verified-boot'
+          if ($checkpoint -ne 'writer-busy') {
+            Write-Log "web profile checkpoint: $checkpoint"
+            $BootHash = ''
+          }
+        }
+      } elseif ($health -eq 'unknown') {
+        # An unavailable process/port inventory is not evidence of a crash.
+        $healthFailures = 0
+      } elseif ([DateTime]::UtcNow -ge $startupGraceUntil) {
         $healthFailures++
         Write-Log "browser health check failed ($healthFailures/3)"
         if ($healthFailures -ge 3) { return 'unhealthy' }
       }
+      $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(10)
     }
     if (-not $ChildCmd -and $initialFingerprint -and [DateTime]::UtcNow -ge $nextCheck) {
       $nextCheck = [DateTime]::UtcNow.AddSeconds($UpdateCheckInterval)
@@ -617,8 +710,11 @@ try {
   if (-not $hasMutex) { Write-Log 'another supervisor is already running; exiting duplicate.'; exit 0 }
   Write-ProcessRecord $supervisorFile (Get-Process -Id $PID) 'supervisor'
 
+  $bootFailures = 0
+  $lastProfileBlocker = ''
   while (-not (Test-Paused)) {
     $existing = $null
+    $bootHash = ''
     $p = Get-ManagedPid
     if ($p) { $existing = Get-Process -Id $p -ErrorAction SilentlyContinue }
     $portCollision = $false
@@ -641,14 +737,37 @@ try {
       }
     }
 
-    if (-not $existing -and -not $portCollision) { $existing = Start-DataNode }
+    if (-not $existing -and -not $portCollision) {
+      if ($script:UseProfileRecovery -and $profilePaths) {
+        $sample = Get-ProfilePatchSample $profilePaths
+        if ($sample.state -eq 'zero-filled') {
+          $recovery = Restore-ZeroedProfilePatch $profilePaths $sample.hash {
+            -not (Test-Paused) -and -not (Get-ManagedPid) -and (Test-ListenerAbsent $Port)
+          }
+          if ($recovery -ne $lastProfileBlocker) {
+            Write-Log "web profile is zero-filled: $recovery"
+            $lastProfileBlocker = $recovery
+          }
+          $sample = Get-ProfilePatchSample $profilePaths
+          if ($sample.state -eq 'zero-filled') {
+            Start-Sleep -Seconds 15
+            continue
+          }
+        }
+        if ($sample.state -eq 'present') { $bootHash = $sample.hash }
+        $lastProfileBlocker = ''
+      }
+      if (Test-Paused) { break }
+      $existing = Start-DataNode
+    }
     if (-not $existing) {
-      Start-Sleep -Seconds $RestartDelay
+      $bootFailures = [Math]::Min($bootFailures + 1, 6)
+      Start-Sleep -Seconds (Get-RetryDelay $bootFailures)
       continue
     }
 
     $fingerprint = if ($ChildCmd) { $null } else { Get-DshInstallFingerprint (Resolve-DshBin) }
-    $reason = Wait-ChildExit $existing $fingerprint
+    $reason = Wait-ChildExit $existing $fingerprint $bootHash
     if ($reason -eq 'paused') {
       Write-Log 'automatic restart paused; current DSH left running.'
       break
@@ -664,7 +783,11 @@ try {
       Stop-ManagedInstance
     } else { Write-Log "tracked process $($existing.Id) exited." }
     Remove-Item $pidFile,$stateFile -Force -ErrorAction SilentlyContinue
-    if (-not (Test-Paused)) { Start-Sleep -Seconds $RestartDelay }
+    if (-not (Test-Paused)) {
+      if ($script:ChildWasReady) { $bootFailures = 0 }
+      else { $bootFailures = [Math]::Min($bootFailures + 1, 6) }
+      Start-Sleep -Seconds (Get-RetryDelay $bootFailures)
+    }
   }
 } finally {
   try {

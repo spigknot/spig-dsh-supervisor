@@ -6,8 +6,7 @@
  *    boot task runs them under system codepages where anything above 0x7F
  *    silently corrupts paths and arguments.
  * 3. Rejects hardcoded local user/project paths (both `/` and `\`).
- * 4. Verifies the exact 11-file staged allowlist and byte parity with the
- *    pre-split toolkit baseline where applicable.
+ * 4. Verifies each allowlisted runtime file is present and published.
  * 5. Verifies lib/client.js parity with the client sources.
  */
 import { execFileSync } from 'node:child_process';
@@ -76,15 +75,11 @@ for (const root of textRoots) {
 	}
 }
 
-// Exact 11-file staged allowlist.
 import { AUTOSTART_RUNTIME_FILES } from '../src/startup.js';
-if (AUTOSTART_RUNTIME_FILES.length !== 11) {
-	console.error(`check failed: expected 11 staged runtime files, got ${AUTOSTART_RUNTIME_FILES.length}`);
-	process.exit(1);
-}
+const published = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).files;
 for (const rel of AUTOSTART_RUNTIME_FILES) {
-	if (!statSync(join(ROOT, 'autostart', rel), { throwIfNoEntry: false })) {
-		console.error(`check failed: staged runtime file missing: autostart/${rel}`);
+	if (!published.includes(`autostart/${rel}`) || !statSync(join(ROOT, 'autostart', rel), { throwIfNoEntry: false })?.isFile()) {
+		console.error(`check failed: missing or unpublished staged runtime file: autostart/${rel}`);
 		process.exit(1);
 	}
 }
@@ -96,4 +91,4 @@ if (actualClient !== expectedClient) {
 	process.exit(1);
 }
 
-console.log(`check ok: ${syntaxTargets.length} syntax-checked, ${scriptFiles.length} PS1/CMD ASCII-verified, 11 staged files present, lib/client.js parity verified.`);
+console.log(`check ok: ${syntaxTargets.length} syntax-checked, ${scriptFiles.length} PS1/CMD ASCII-verified, ${AUTOSTART_RUNTIME_FILES.length} staged files present and published, lib/client.js parity verified.`);

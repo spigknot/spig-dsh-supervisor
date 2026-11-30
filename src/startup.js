@@ -73,7 +73,9 @@ export const AUTOSTART_RUNTIME_FILES = Object.freeze([
   "dsh-autostart/dsh-web-launcher.ps1",
   "dsh-autostart/install-control-shortcut.ps1",
   "dsh-autostart/install-supervisor.ps1",
+  "dsh-autostart/profile-recovery.ps1",
   "dsh-autostart/setup.cmd",
+  "dsh-autostart/supervisor-control.ps1",
   "dsh-navegador.mjs",
   "dsh-picker-browse.patch.yml",
   "local-web-proxy.mjs",
@@ -297,11 +299,9 @@ export function createStartupController(options = {}) {
       }
       syncAutostartRuntime({ sourceRoot: bundleRoot, runtimeDir });
     }
-    const filename = "install-supervisor.ps1";
-    const staged = join(runtimeAutostartDir, filename);
-    const cwd = enabled || existsSync(staged) ? runtimeAutostartDir : bundleAutostartDir;
-    const script = join(cwd, filename);
-    if (!existsSync(script)) throw new Error(`installer not found at ${script}`);
+    const cwd = runtimeAutostartDir;
+    const script = join(cwd, "install-supervisor.ps1");
+    if (!existsSync(script)) throw new Error(`staged installer not found at ${script}`);
     const args = ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Action", enabled ? "Install" : "Remove", "-StateDir", stateDir];
     if (enabled && requestedBindMode) args.push("-BindMode", requestedBindMode);
     const { stdout, stderr } = await execFileAsync(

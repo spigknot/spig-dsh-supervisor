@@ -38,7 +38,7 @@ spig-dsh-supervisor/
 ## Staged runtime
 
 `autostart/` is immutable and content-addressed. On mount/install,
-`syncAutostartRuntime` copies exactly the 11 allowlisted files into
+`syncAutostartRuntime` copies exactly the 13 allowlisted files into
 `$DSH_HOME/plugins/spig-dsh-supervisor/autostart/runtime/` plus a `manifest.json`
 (`version`, `packageVersion`, `sourceSha256`, `launcherSha256`, `syncedAt`,
 `launcherSyncedAt`, `files`). Re-sync rewrites only when the source digest or
@@ -52,7 +52,10 @@ logon or supervisor restart — never by a Host-only reload).
 `R = S/runtime`. Operational state (`config.json`, `run/`, `logs/`, `backup/`)
 lives next to the runtime, never inside the package. The Host never inherits
 `DSH_AUTOSTART_STATE_DIR`/`DSH_AUTOSTART_DIR` as its production directory, so
-it can never operate on another plugin's staged tree by accident.
+it can never operate on another plugin's staged tree by accident. The local
+command dispatcher selects the canonical staged launcher and its paired state
+instead of running a checkout copy. `backup/profile-web/` contains checksummed
+profile checkpoints and the last recovery receipt. See [PROFILE-RECOVERY.md](PROFILE-RECOVERY.md).
 
 ## Restart semantics
 

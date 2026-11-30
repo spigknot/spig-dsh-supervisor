@@ -18,6 +18,10 @@ other plugins change every day:
   polling (`/__dsh_health` down, then back up).
 - **Network modes** — `loopback` (default on fresh installs, 127.0.0.1 only)
   or `lan-tailscale` (LAN + Tailscale peers, still no login page).
+- **Web profile recovery** — keep two verified YAML revisions; repair a zero-filled
+  Web patch before boot, preserving the displaced file. Use the installed control
+  panel or `autostart\dsh-autostart\setup.cmd -Status -ProbeHealth` if Web is down.
+  See [the recovery runbook](docs/PROFILE-RECOVERY.md).
 
 Installing the plugin does **not** enable autostart. Disabling the plugin does
 **not** uninstall the logon task. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

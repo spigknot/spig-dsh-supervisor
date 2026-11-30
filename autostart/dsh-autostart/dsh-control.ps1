@@ -3,7 +3,8 @@
 param(
   [string]$StateDir = '',
   [switch]$ShimDispatch,
-  [string]$ShimTargets = ''
+  [string]$ShimTargets = '',
+  [string]$DshHome = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($ShimDispatch) {
@@ -35,9 +36,32 @@ if ($ShimDispatch) {
   & $realDsh @rest
   exit $LASTEXITCODE
 }
-if (-not $StateDir -and $env:DSH_AUTOSTART_STATE_DIR) { $StateDir = $env:DSH_AUTOSTART_STATE_DIR }
-if (-not $StateDir) { $StateDir = $PSScriptRoot }
-$StateDir = [IO.Path]::GetFullPath($StateDir)
+# The installed shortcut pins StateDir; from the staged layout it also
+# identifies the DSH home even in a shell that has no DSH_HOME variable.
+$relativeState = 'plugins\spig-dsh-supervisor\autostart'
+if ([string]::IsNullOrWhiteSpace($DshHome) -and -not [string]::IsNullOrWhiteSpace($StateDir)) {
+  $shortcutState = [IO.Path]::GetFullPath($StateDir).TrimEnd('\')
+  if ($shortcutState.EndsWith(('\' + $relativeState), [StringComparison]::OrdinalIgnoreCase)) {
+    $DshHome = Split-Path (Split-Path (Split-Path $shortcutState -Parent) -Parent) -Parent
+  }
+}
+if ([string]::IsNullOrWhiteSpace($DshHome)) { $DshHome = $env:DSH_HOME }
+if ([string]::IsNullOrWhiteSpace($DshHome)) { $DshHome = Join-Path $env:USERPROFILE '.dsh' }
+$DshHome = [IO.Path]::GetFullPath($DshHome)
+$canonicalState = Join-Path $DshHome $relativeState
+$stage = Join-Path $canonicalState 'runtime\dsh-autostart'
+if (($StateDir -and [IO.Path]::GetFullPath($StateDir).TrimEnd('\') -ine $canonicalState) -or
+    [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') -ine $stage) {
+  [Console]::Error.WriteLine('Control panel is not paired with the canonical supervisor runtime. Run control-dsh.cmd instead.')
+  exit 4
+}
+$StateDir = $canonicalState
+$dispatcher = Join-Path $stage 'supervisor-control.ps1'
+if (-not (Test-Path -LiteralPath $dispatcher -PathType Leaf)) {
+  [Console]::Error.WriteLine('Staged supervisor dispatcher is missing.')
+  exit 3
+}
+$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
@@ -54,43 +78,51 @@ function Get-Text([string]$Key) {
   return $text[$Key]
 }
 
-$launcher = Join-Path $PSScriptRoot 'dsh-web-launcher.ps1'
-if (-not (Test-Path -LiteralPath $launcher)) {
-  [Windows.Forms.MessageBox]::Show('dsh-web-launcher.ps1 was not found.','DSH Control') | Out-Null
-  exit 1
-}
-
-function Invoke-Launcher([string]$Action) {
-  try { return (& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $launcher $Action -StateDir $StateDir 2>&1 | Out-String).Trim() }
-  catch { return $_.Exception.Message }
+function Invoke-ControlAction([string]$Action) {
+  # Capture a failed child exit without native stderr becoming a terminating error.
+  $ErrorActionPreference = 'Continue'
+  $output = (& $powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dispatcher $Action -DshHome $DshHome 2>&1 | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0) {
+    if (-not $output) { $output = 'Supervisor control action failed.' }
+    throw $output
+  }
+  return $output
 }
 
 $form = New-Object Windows.Forms.Form
-$form.Size = New-Object Drawing.Size(470,285)
+$form.Size = New-Object Drawing.Size(470,318)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 
 $status = New-Object Windows.Forms.Label
 $status.Location = New-Object Drawing.Point(18,18)
-$status.Size = New-Object Drawing.Size(330,58)
+$status.Size = New-Object Drawing.Size(425,93)
 $status.Font = New-Object Drawing.Font('Segoe UI',10)
 $form.Controls.Add($status)
 
 $note = New-Object Windows.Forms.Label
-$note.Location = New-Object Drawing.Point(18,210)
+$note.Location = New-Object Drawing.Point(18,243)
 $note.Size = New-Object Drawing.Size(425,28)
 $form.Controls.Add($note)
 
 $script:actionButtons = @{}
 
+function Format-ReadinessAndRecovery($Data) {
+  $readiness = if ($Data.healthOk -eq $true) { 'ready' } elseif ($Data.healthOk -eq $false) { 'unavailable' } else { 'not checked' }
+  $states = @('present', 'missing', 'empty', 'zero-filled', 'contains-nul', 'unreadable', 'too-large', 'unsafe-path')
+  $patch = if ($Data.profileRecovery.patchState -in $states) { $Data.profileRecovery.patchState } else { 'unknown' }
+  $checkpoint = if ($Data.profileRecovery.checkpoint) { 'available' } else { 'not available' }
+  return "Web readiness: $readiness`r`nProfile patch: $patch; checkpoint $checkpoint"
+}
+
 function Refresh-Status {
   try {
-    $data = (Invoke-Launcher '-Status') | ConvertFrom-Json
+    $data = (Invoke-ControlAction '-Status') | ConvertFrom-Json
     $mode = if ($data.paused) { Get-Text 'paused' } else { Get-Text 'enabled' }
     $dshState = if ($data.dshRunning) { "$(Get-Text 'running') (PID $($data.dshPid))" } else { Get-Text 'notRunning' }
     $guard = if ($data.supervisorRunning) { Get-Text 'running' } else { Get-Text 'notRunning' }
-    $status.Text = "$(Get-Text 'autoRestart'): $mode`r`n$(Get-Text 'dsh'): $dshState`r`n$(Get-Text 'supervisor'): $guard"
+    $status.Text = "$(Get-Text 'autoRestart'): $mode`r`n$(Get-Text 'dsh'): $dshState`r`n$(Get-Text 'supervisor'): $guard`r`n$(Format-ReadinessAndRecovery $data)"
   } catch { $status.Text = "$(Get-Text 'statusUnavailable'): $($_.Exception.Message)" }
 }
 
@@ -99,30 +131,31 @@ function Add-Button($key,$x,$y,$action) {
   $button.Location = New-Object Drawing.Point($x,$y)
   $button.Size = New-Object Drawing.Size(132,38)
   $button.Add_Click({
-    $result = Invoke-Launcher $action
-    Start-Sleep -Milliseconds 350
-    Refresh-Status
-    if ($result -and $result -match 'error|failed|cannot|No valid') {
-      [Windows.Forms.MessageBox]::Show($result,(Get-Text 'title')) | Out-Null
+    try {
+      Invoke-ControlAction $action | Out-Null
+      Start-Sleep -Milliseconds 350
+    } catch {
+      [Windows.Forms.MessageBox]::Show($_.Exception.Message,(Get-Text 'title')) | Out-Null
     }
+    Refresh-Status
   }.GetNewClosure())
   $form.Controls.Add($button)
   $script:actionButtons[$key] = $button
 }
 
-Add-Button 'resume' 18 88 '-Start'
-Add-Button 'pause' 160 88 '-Pause'
-Add-Button 'restart' 302 88 '-Restart'
-Add-Button 'stop' 18 140 '-Stop'
+Add-Button 'resume' 18 121 '-Start'
+Add-Button 'pause' 160 121 '-Pause'
+Add-Button 'restart' 302 121 '-Restart'
+Add-Button 'stop' 18 173 '-Stop'
 
 $openWeb = New-Object Windows.Forms.Button
-$openWeb.Location = New-Object Drawing.Point(160,140)
+$openWeb.Location = New-Object Drawing.Point(160,173)
 $openWeb.Size = New-Object Drawing.Size(132,38)
 $openWeb.Add_Click({ Start-Process 'http://127.0.0.1:3080' })
 $form.Controls.Add($openWeb)
 
 $openLogs = New-Object Windows.Forms.Button
-$openLogs.Location = New-Object Drawing.Point(302,140)
+$openLogs.Location = New-Object Drawing.Point(302,173)
 $openLogs.Size = New-Object Drawing.Size(132,38)
 $openLogs.Add_Click({
   $path = Join-Path $StateDir 'logs'

@@ -30,13 +30,16 @@
     "autostart/dsh-autostart/dsh-web-launcher.ps1",
     "autostart/dsh-autostart/install-control-shortcut.ps1",
     "autostart/dsh-autostart/install-supervisor.ps1",
+    "autostart/dsh-autostart/profile-recovery.ps1",
     "autostart/dsh-autostart/setup.cmd",
+    "autostart/dsh-autostart/supervisor-control.ps1",
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
     "LICENSE",
     "docs/ARCHITECTURE.md",
     "docs/CUTOVER.md",
+    "docs/PROFILE-RECOVERY.md",
     "locale"
   ],
   "dsh": {

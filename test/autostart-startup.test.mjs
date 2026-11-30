@@ -8,18 +8,15 @@ import test from 'node:test';
 
 const startup = await import('../src/startup.js');
 
-test('manual controls forward the same staged state to the launcher and shortcut', () => {
+test('all manual controls use the same offline dispatcher', () => {
 	const source = name => readFileSync(join(scriptsDir, name), 'ascii');
-	assert.match(source('dsh-control.ps1'), /-File \$launcher \$Action -StateDir \$StateDir/);
+	assert.match(source('dsh-control.ps1'), /-File \$dispatcher \$Action -DshHome \$DshHome/);
 	assert.match(source('dsh-control.ps1'), /Join-Path \$StateDir 'logs'/);
 	assert.match(source('install-control-shortcut.ps1'), /-StateDir.*\$StateDir/);
 	for (const name of ['setup.cmd', 'control-dsh.cmd']) {
 		const script = source(name);
-		assert.match(script, /DSH_AUTOSTART_STATE_DIR/);
-		assert.match(script, /-StateDir/);
-		for (const line of script.split(/\r?\n/).filter(line => /powershell[.]exe/.test(line))) {
-			assert.match(line, /%STATE_ARG%/);
-		}
+		assert.match(script, /supervisor-control[.]ps1/);
+		assert.doesNotMatch(script, /DSH_AUTOSTART_STATE_DIR|install-supervisor[.]ps1/);
 	}
 });
 
@@ -62,7 +59,7 @@ test('runtime sync stages only allowlisted files and repairs a missing staged fi
 	assert.match(manifest.sourceSha256, /^[a-f0-9]{64}$/);
 	assert.match(manifest.launcherSha256, /^[a-f0-9]{64}$/);
 	assert.deepEqual(manifest.files, startup.AUTOSTART_RUNTIME_FILES);
-	assert.equal(manifest.files.length, 11);
+	assert.equal(manifest.files.length, 13);
 	const listing = readdirSync(runtimeDir, { recursive: true, withFileTypes: true })
 		.filter(entry => entry.isFile()).map(entry => entry.parentPath === runtimeDir ? entry.name : `dsh-autostart/${entry.name}`).sort();
 	assert.deepEqual(listing, [...manifest.files, 'manifest.json'].sort());
@@ -164,9 +161,11 @@ function powershell(script, args) {
 function control(t, pause = false) {
 	const root = temp(t);
 	const source = join(scriptsDir, 'dsh-web-launcher.ps1');
-	const script = join(root, 'dsh-web-launcher.ps1');
-	copyFileSync(source, script);
 	const state = join(root, 'isolated');
+	const stage = join(state, 'runtime', 'dsh-autostart');
+	mkdirSync(stage, { recursive: true });
+	const script = join(stage, 'dsh-web-launcher.ps1');
+	copyFileSync(source, script);
 	const run = action => powershell(script, [action, '-StateDir', state, '-Port', '59991']);
 	if (pause) {
 		const result = run('-Pause');
@@ -185,9 +184,9 @@ function control(t, pause = false) {
 	return state;
 }
 
-test('launcher Status does not create any directories', winOnly, t => {
+test('launcher Status does not create run, logs or backup directories', winOnly, t => {
 	const state = control(t);
-	assert.equal(existsSync(state), false);
+	for (const leaf of ['run', 'logs', 'backup']) assert.equal(existsSync(join(state, leaf)), false);
 });
 
 test('launcher Pause writes its sentinel only in the explicit state directory', winOnly, t => {
@@ -202,9 +201,11 @@ function installerProbe(t, scenario) {
 	writeFileSync(launcher, 'throw "fake launcher must not execute"\n');
 	writeFileSync(join(root, 'legacy', 'run', 'dsh-web.json'), JSON.stringify({ pid: 8124, startTimeUtc: '2020-01-01T00:00:00Z' }));
 	const script = join(root, 'probe.ps1');
-	const installer = join(root, 'install-supervisor.ps1');
+	const staged = join(root, 'state', 'runtime', 'dsh-autostart');
+	mkdirSync(staged, { recursive: true });
+	const installer = join(staged, 'install-supervisor.ps1');
 	copyFileSync(join(scriptsDir, 'install-supervisor.ps1'), installer);
-	writeFileSync(join(root, 'dsh-web-launcher.ps1'), 'throw "unexpected launcher invocation"\n');
+	writeFileSync(join(staged, 'dsh-web-launcher.ps1'), 'throw "unexpected launcher invocation"\n');
 	const fakeExe = join(root, 'fake.exe');
 	writeFileSync(fakeExe, '');
 	const q = value => "'" + value.replaceAll("'", "''") + "'";
@@ -235,7 +236,8 @@ function installerProbe(t, scenario) {
 	];
 	writeFileSync(script, lines.join('\r\n'));
 	const result = powershell(script, []);
-	assert.equal(existsSync(join(root, 'state')), false);
+	assert.equal(existsSync(join(root, 'state', 'backup')), false);
+	assert.equal(existsSync(join(root, 'state', 'run')), false);
 	return result;
 }
 
@@ -249,6 +251,34 @@ for (const action of ['Install', 'Remove']) {
 	});
 }
 
+test('checkout installer cannot register or remove the production task directly', winOnly, t => {
+	const root = temp(t);
+	const script = join(root, 'probe.ps1');
+	const source = join(root, 'source', 'dsh-autostart');
+	mkdirSync(source, { recursive: true });
+	const installer = join(source, 'install-supervisor.ps1');
+	copyFileSync(join(scriptsDir, 'install-supervisor.ps1'), installer);
+	const state = join(root, 'home', 'plugins', 'spig-dsh-supervisor', 'autostart');
+	const q = value => "'" + value.replaceAll("'", "''") + "'";
+	writeFileSync(script, [
+		`$env:DSH_HOME = ${q(join(root, 'home'))}`,
+		`function global:Get-ScheduledTask { throw 'must not query the real task' }`,
+		`function global:Unregister-ScheduledTask { throw 'must not remove a task' }`,
+		`function global:Register-ScheduledTask { throw 'must not create a task' }`,
+		`function global:Start-ScheduledTask { throw 'must not start a task' }`,
+		`function global:Stop-ScheduledTask { throw 'must not stop a task' }`,
+		`function global:Get-Command { throw 'must not discover executables' }`,
+		`& ${q(installer)} -Action $args[0] -StateDir ${q(state)}`,
+		`exit $LASTEXITCODE`,
+	].join('\n'));
+	for (const action of ['Install', 'Remove']) {
+		const result = powershell(script, [action]);
+		assert.equal(result.status, 3, result.stderr);
+		assert.match(result.stderr, /staged supervisor installer/i);
+	}
+	assert.equal(existsSync(state), false);
+});
+
 test('installer refuses a cross-directory handoff from inside the old wrapper tree with exit 6', winOnly, t => {
 	const result = installerProbe(t, 'ancestry');
 	assert.equal(result.status, 6, result.stderr);
@@ -258,7 +288,7 @@ test('installer refuses a cross-directory handoff from inside the old wrapper tr
 test('installer refuses a cross-directory handoff on an occupied port with exit 7', winOnly, t => {
 	const result = installerProbe(t, 'occupied');
 	assert.equal(result.status, 7, result.stderr);
-	assert.match(result.stderr, /Aborting install to prevent split-brain/u);
+	assert.match(result.stderr.replace(/\s+/g, ' '), /Aborting install to prevent split-brain/u);
 });
 
 test('control shortcut installer overwrites legacy arguments and sets StateDir', winOnly, t => {

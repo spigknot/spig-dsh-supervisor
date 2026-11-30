@@ -16,9 +16,15 @@ $supervisorTaskName = 'DSH Browser Supervisor'
 $taskPath = '\'
 $launcher = Join-Path $PSScriptRoot 'dsh-web-launcher.ps1'
 $controlInstaller = Join-Path $PSScriptRoot 'install-control-shortcut.ps1'
-if (-not $StateDir -and $env:DSH_AUTOSTART_STATE_DIR) { $StateDir = $env:DSH_AUTOSTART_STATE_DIR }
-if (-not $StateDir) { $StateDir = $PSScriptRoot }
-$StateDir = [IO.Path]::GetFullPath($StateDir)
+$profileRoot = [IO.Path]::GetFullPath($env:USERPROFILE)
+$dshHome = if ($env:DSH_HOME) { [IO.Path]::GetFullPath($env:DSH_HOME) } else { Join-Path $profileRoot '.dsh' }
+if (-not $StateDir) { $StateDir = Join-Path $dshHome 'plugins\spig-dsh-supervisor\autostart' }
+$StateDir = [IO.Path]::GetFullPath($StateDir).TrimEnd('\', '/')
+$expectedStage = Join-Path $StateDir 'runtime\dsh-autostart'
+if ($PSScriptRoot -ine $expectedStage) {
+  [Console]::Error.WriteLine('Run only the staged supervisor installer in <StateDir>\runtime\dsh-autostart. The checkout cannot change the logon task.')
+  exit 3
+}
 $backupDir = Join-Path $StateDir 'backup'
 $stateRunDir = Join-Path $StateDir 'run'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -176,8 +182,6 @@ if ($Action -eq 'Remove') {
   exit 0
 }
 
-$profileRoot = [IO.Path]::GetFullPath($env:USERPROFILE)
-$dshHome = if ($env:DSH_HOME) { [IO.Path]::GetFullPath($env:DSH_HOME) } else { Join-Path $profileRoot '.dsh' }
 $localAppData = Join-Path $profileRoot 'AppData\Local'
 
 $dshCandidates = @()

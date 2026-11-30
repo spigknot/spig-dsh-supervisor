@@ -56,7 +56,7 @@ rollback — only a newly planned migration.
 
 The auditor is read-only and exits non-zero on any divergence: exactly one
 launcher with the staged command line, PID/UTC match with `run/*.json`,
-`DSH Browser Supervisor` action/principal/settings, the 11 staged hashes,
+`DSH Browser Supervisor` action/principal/settings, the staged runtime,
 shim + `.lnk` destinations, no pause/stop sentinels, canonical
 `GET http://127.0.0.1:3080/__dsh_health` → `200 ok`, no `portCollision`, and
 no leftover temporary tasks after `Finalize`.
