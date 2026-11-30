@@ -3,3 +3,9 @@ pnpm-lock.yaml
 *.log
 .DS_Store
 .dsh/
+# Operational state the launchers and tests create next to their scripts.
+autostart/dsh-autostart/backup/
+autostart/dsh-autostart/config.json
+autostart/dsh-autostart/logs/
+autostart/dsh-autostart/run/
+test/*.tmpdir/
