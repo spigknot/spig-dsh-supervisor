@@ -5,13 +5,6 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-function powershellExe() {
-  const systemRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
-  const abs = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  if (process.platform === "win32" && existsSync(abs)) return abs;
-  return "powershell.exe";
-}
-
 function readJsonSafe(filePath) {
   try {
     const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "");
@@ -138,14 +131,26 @@ async function defaultQueryTask(taskName) {
 
 async function defaultListPortOwners(port) {
   if (process.platform !== "win32") return [];
+  const suffix = `:${port}`;
   try {
     const { stdout } = await execFileAsync(
-      powershellExe(),
-      ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-        `Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique`],
-      { windowsHide: true, timeout: 8000 },
+      "netstat.exe",
+      ["-ano"],
+      { windowsHide: true, timeout: 5000 },
     );
-    return String(stdout || "").split(/[\s,;]+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
+    const pids = new Set();
+    for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+      const parts = rawLine.trim().split(/\s+/);
+      if (parts.length < 5 || parts[0].toUpperCase() !== "TCP") continue;
+      const local = parts[1];
+      const foreign = parts[2];
+      const state = parts[3].toUpperCase();
+      const pid = Number(parts[4]);
+      if (!local.endsWith(suffix)) continue;
+      if (state !== "LISTENING" && !foreign.endsWith(":0")) continue;
+      if (Number.isSafeInteger(pid) && pid > 0) pids.add(pid);
+    }
+    return [...pids];
   } catch {
     return [];
   }

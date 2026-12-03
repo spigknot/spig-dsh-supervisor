@@ -382,7 +382,9 @@ function createSupervisorClient(require) {
       "div",
       {
         "data-spig-supervisor-restart": "1",
-        style: { display: "flex", alignItems: "center", justifyContent: rail ? "center" : "flex-start", width: "100%", minHeight: "36px", padding: rail ? "0" : "0 4px", boxSizing: "border-box" },
+        style: rail
+          ? { display: "flex", alignItems: "center", justifyContent: "center", width: "100%", minHeight: "36px", padding: "0", boxSizing: "border-box" }
+          : { position: "fixed", left: "12px", bottom: "6px", zIndex: 2, display: "flex", alignItems: "center", height: "36px", padding: "0", boxSizing: "border-box" },
       },
       h(
         "button",
@@ -412,9 +414,10 @@ function createSupervisorClient(require) {
   }
 
   function SupervisorPage({ controller, connection, t }) {
+    const initialStatus = controller.getStatus();
     const [settings, setSettings] = useState(controller.getSettings());
-    const [status, setStatus] = useState(null);
-    const [bindMode, setBindMode] = useState("loopback");
+    const [status, setStatus] = useState(initialStatus);
+    const [bindMode, setBindMode] = useState(typeof initialStatus?.bindMode === "string" ? initialStatus.bindMode : "loopback");
     const [busyKey, setBusyKey] = useState(null);
     const [error, setError] = useState(null);
     const [notice, setNotice] = useState(null);
@@ -428,26 +431,20 @@ function createSupervisorClient(require) {
     useEffect(() => () => { cancelRef.current = true; }, []);
 
     const refreshAll = useCallback(async () => {
-      try {
-        const next = await controller.refresh();
-        if (!cancelRef.current) setSettings(next);
-      } catch (err) {
-        if (!cancelRef.current) setError(err instanceof Error ? err.message : String(err));
-      }
-      try {
-        const res = await connection.rpc.call("/api", "spig-supervisor.status", {});
-        if (res && res.ok) {
-          if (!cancelRef.current) {
-            setStatus(res.value);
-            if (typeof res.value?.bindMode === "string") setBindMode(res.value.bindMode);
-          }
-        } else if (res && !res.ok) {
-          if (!cancelRef.current) setError(res.error?.message ?? "Failed to load supervisor status");
-        }
-      } catch (err) {
-        if (!cancelRef.current) setError(err instanceof Error ? err.message : String(err));
-      }
-    }, [controller, connection]);
+      await Promise.all([
+        controller.refresh()
+          .then((next) => { if (!cancelRef.current) setSettings(next); })
+          .catch((err) => { if (!cancelRef.current) setError(err instanceof Error ? err.message : String(err)); }),
+        controller.refreshStatus()
+          .then((nextStatus) => {
+            if (!cancelRef.current && nextStatus) {
+              setStatus(nextStatus);
+              if (typeof nextStatus.bindMode === "string") setBindMode(nextStatus.bindMode);
+            }
+          })
+          .catch((err) => { if (!cancelRef.current) setError(err instanceof Error ? err.message : String(err)); }),
+      ]);
+    }, [controller]);
 
     useEffect(() => {
       const unsub = controller.subscribe((next) => { if (!cancelRef.current) setSettings(next); });
@@ -475,6 +472,7 @@ function createSupervisorClient(require) {
         const payload = nextVal ? { enabled: true, ...(bindMode ? { bindMode } : {}) } : { enabled: false };
         const res = await connection.rpc.call("/api", "spig-supervisor.setStartup", payload);
         if (!res || !res.ok) throw new Error(res?.error?.message ?? "Failed to update Windows startup");
+        controller.setStatus?.(res.value);
         setStatus(res.value);
         if (res.value?.output) setNotice(String(res.value.output).slice(0, 2000));
       } catch (err) {
@@ -720,7 +718,7 @@ function createSupervisorClient(require) {
               slotCtx.slots.inject("sidebar.footer.action", () => slotCtx.slots.register({
                 name: "sidebar.footer.action",
                 id: "spig-supervisor-restart",
-                order: -100,
+                order: 10000,
                 inject: () => ({ controller: api, connection, t }),
               }, RestartFooterButton));
             },
@@ -737,6 +735,25 @@ function createSupervisorClient(require) {
         footerFork = null;
         try { existing.dispose?.(); } catch {}
       }
+    };
+
+    let statusInFlight = null;
+
+    const refreshStatus = async () => {
+      if (statusInFlight) return statusInFlight;
+      statusInFlight = (async () => {
+        const res = await connection.rpc.call("/api", "spig-supervisor.status", {});
+        if (res && res.ok) {
+          statusCache = res.value ?? null;
+          return statusCache;
+        }
+        throw new Error(res?.error?.message ?? "Failed to load supervisor status");
+      })().finally(() => { statusInFlight = null; });
+      return statusInFlight;
+    };
+
+    const setStatus = (next) => {
+      statusCache = next ?? null;
     };
 
     const refresh = async () => {
@@ -772,8 +789,10 @@ function createSupervisorClient(require) {
     const api = {
       getSettings: () => settings,
       getStatus: () => statusCache,
+      setStatus,
       subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
       refresh,
+      refreshStatus,
       update,
       disposeAll,
     };
@@ -802,6 +821,7 @@ function createSupervisorClient(require) {
     controller.refresh().catch((err) => {
       console.warn("[spig-dsh-supervisor] initial load failed:", err);
     });
+    controller.refreshStatus().catch(() => {});
     return controller;
   }
 
