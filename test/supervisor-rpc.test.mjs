@@ -90,6 +90,15 @@ test('querySupervisor and restart delegate to the startup controller', async () 
 	assert.equal(unknown.error.code, 'supervisor/not-found');
 });
 
+test('restart forwards only a validated trace id to the host', async () => {
+	const ids = [];
+	const deps = fakeDeps({ startup: { async requestRestart(id) { ids.push(id); return { mode: 'unmanaged' }; } } });
+	const attemptId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+	assert.equal((await dispatchSupervisorRpc(deps, 'restart', { attemptId })).ok, true);
+	assert.equal((await dispatchSupervisorRpc(deps, 'restart', { attemptId: 'invalid\ntrace' })).error?.code, 'supervisor/bad-request');
+	assert.deepEqual(ids, [attemptId]);
+});
+
 test('conflict mode blocks mutations but keeps reads', async () => {
 	const deps = fakeDeps({ conflictCheck: () => ({ code: 'supervisor/conflict', message: 'old toolkit present' }) });
 	assert.equal((await dispatchSupervisorRpc(deps, 'update', { restartButton: true })).error.code, 'supervisor/conflict');

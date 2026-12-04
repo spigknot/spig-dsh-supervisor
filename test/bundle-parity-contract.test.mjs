@@ -69,6 +69,7 @@ const HARDENED = new Set([
 	'dsh-autostart/setup.cmd',
 	'dsh-autostart/supervisor-control.ps1',
 	'dsh-navegador.mjs',
+	'local-web-proxy.mjs',
 ]);
 
 // Blobs in git store LF (core.autocrlf); Windows working trees carry CRLF.
@@ -91,6 +92,15 @@ test('hardened files diverge only through the documented contracts', { skip: !ba
 	assert.match(wrapper, /Invalid bindMode in/);
 	assert.doesNotMatch(wrapper, /DSH_BIND_HOST/);
 	assert.match(wrapper, /noteTailnetFailure/);
+	assert.match(wrapper, /tailnet-hosts\.json/);
+	assert.match(wrapper, /boot-trace\.log/);
+	assert.match(wrapper, /child-output\.log/);
+
+	const proxy = readFileSync(join(ROOT, 'autostart', 'local-web-proxy.mjs'), 'utf8');
+	assert.match(proxy, /\/__dsh_health/);
+	// The readiness probe answers before the Host allow-list so post-restart
+	// polling from a Tailscale hostname works while peers are rediscovered.
+	assert.ok(proxy.indexOf('/__dsh_health') < proxy.indexOf('this.origin(req)'));
 
 	const installer = readFileSync(join(ROOT, 'autostart', 'dsh-autostart', 'install-supervisor.ps1'), 'ascii');
 	assert.match(installer, /shim-targets\.json/);

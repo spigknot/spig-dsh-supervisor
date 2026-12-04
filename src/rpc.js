@@ -115,7 +115,11 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
         return { ok: true, value: query };
       }
       case "restart": {
-        const result = await deps.startup.requestRestart();
+        const id = payload?.attemptId;
+        if (id !== undefined && (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))) {
+          return rpcError('supervisor/bad-request', 'invalid restart attempt id');
+        }
+        const result = await deps.startup.requestRestart(id);
         return { ok: true, value: result };
       }
       default:

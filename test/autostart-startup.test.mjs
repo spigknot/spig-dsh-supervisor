@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -381,6 +382,9 @@ test('LocalWeb enforces loopback-only vs LAN+Tailscale peer policies', async () 
 	assert.equal(lan.allowedPeer('127.0.0.1'), true);
 	assert.equal(lan.allowedPeer('100.64.0.42'), true);
 	assert.equal(lan.allowedPeer('8.8.8.8'), false);
+
+	assert.equal(loopback.documentNavigation({ method: 'GET', headers: { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } }), true);
+	assert.equal(loopback.documentNavigation({ method: 'GET', headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' } }), false);
 });
 
 test('mount sync preserves pre-0b LAN+Tailscale upgrade without exposing fresh PC installs', winOnly, t => {
@@ -476,6 +480,115 @@ test('querySupervisor never throws with an isolated empty state directory', asyn
 	assert.ok(['inside', 'outside', 'unknown'].includes(status.ancestry), status.ancestry);
 	assert.equal(status.managed, false);
 	assert.equal(status.dir, isolated);
+});
+
+test('requestRestart publishes the staged proxy before the wrapper can reload it', winOnly, async t => {
+	const { bundle, stateDir, runtimeDir } = bundledFixture(t);
+	startup.syncAutostartRuntime({ sourceRoot: bundle, runtimeDir });
+	const ctl = startup.createStartupController({
+		bundleRoot: bundle,
+		stateDir,
+		_querySupervisor: async () => ({
+			supported: true, managed: true, paused: false, supervisorRunning: true,
+			inManagedTree: true, dshPid: 1, dir: 'fake', reason: null,
+		}),
+		_exit: () => {},
+	});
+	const marker = 'export const marker = "reopen-before-spawn";\n';
+	writeFileSync(join(bundle, 'local-web-proxy.mjs'), marker);
+	await ctl.requestRestart();
+	assert.equal(readFileSync(join(runtimeDir, 'local-web-proxy.mjs'), 'utf8'), marker);
+});
+
+test('requestRestart refuses suicide if the installed runtime cannot be staged', winOnly, async t => {
+	const { bundle, stateDir, runtimeDir } = bundledFixture(t);
+	startup.syncAutostartRuntime({ sourceRoot: bundle, runtimeDir });
+	rmSync(join(bundle, 'local-web-proxy.mjs'));
+	const exit = t.mock.fn();
+	const ctl = startup.createStartupController({
+		bundleRoot: bundle,
+		stateDir,
+		_querySupervisor: async () => ({
+			supported: true, managed: true, paused: false, supervisorRunning: true,
+			inManagedTree: true, dshPid: 1, dir: stateDir,
+		}),
+		_exit: exit,
+	});
+	await assert.rejects(ctl.requestRestart(), /runtime sync before restart failed/i);
+	assert.equal(existsSync(join(stateDir, 'run', 'last-restart.json')), false);
+	await new Promise(resolve => setTimeout(resolve, 600));
+	assert.equal(exit.mock.callCount(), 0);
+});
+
+test('requestRestart refuses a remote restart if it cannot write the staged proxy', winOnly, async t => {
+	const { bundle, stateDir, runtimeDir } = bundledFixture(t);
+	startup.syncAutostartRuntime({ sourceRoot: bundle, runtimeDir });
+	const staged = join(runtimeDir, 'local-web-proxy.mjs');
+	rmSync(staged);
+	mkdirSync(staged);
+	const spawn = t.mock.method(childProcess, 'spawn', () => ({ on() {}, unref() {} }));
+	syncBuiltinESMExports();
+	try {
+		const ctl = startup.createStartupController({
+			bundleRoot: bundle,
+			stateDir,
+			_querySupervisor: async () => ({
+				supported: true, managed: true, paused: false, supervisorRunning: true,
+				inManagedTree: false, dshPid: 1, dir: stateDir,
+				scriptPath: join(runtimeDir, 'dsh-autostart', 'dsh-web-launcher.ps1'),
+			}),
+		});
+		await assert.rejects(ctl.requestRestart(), /runtime sync before restart failed/i);
+		assert.equal(spawn.mock.callCount(), 0);
+		assert.equal(existsSync(join(stateDir, 'run', 'last-restart.json')), false);
+	} finally {
+		spawn.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+test('requestRestart does not start the recovery task if staging fails', winOnly, async t => {
+	const { bundle, stateDir, runtimeDir } = bundledFixture(t);
+	startup.syncAutostartRuntime({ sourceRoot: bundle, runtimeDir });
+	rmSync(join(bundle, 'local-web-proxy.mjs'));
+	const startTask = t.mock.fn(async () => ({ ok: false }));
+	const ctl = startup.createStartupController({
+		bundleRoot: bundle,
+		stateDir,
+		_querySupervisor: async () => ({
+			supported: true, managed: true, paused: false, supervisorRunning: false,
+			inManagedTree: true, dshPid: 1, dir: stateDir,
+		}),
+		_queryTask: async () => ({ installed: true }),
+		_startTask: startTask,
+	});
+	await assert.rejects(ctl.requestRestart(), /runtime sync before restart failed/i);
+	assert.equal(startTask.mock.callCount(), 0);
+	assert.equal(existsSync(join(stateDir, 'run', 'last-restart.json')), false);
+});
+
+test('requestRestart still checks the cooldown after awaiting recovery', async t => {
+	const { stateDir } = bundledFixture(t);
+	const stamp = join(stateDir, 'run', 'last-restart.json');
+	const exit = t.mock.fn();
+	let taskStarted = false;
+	const ctl = startup.createStartupController({
+		stateDir,
+		_recoveryTimeoutMs: 500,
+		_recoveryPollMs: 1,
+		_querySupervisor: async () => ({
+			supported: true, managed: true, paused: false, supervisorRunning: taskStarted,
+			inManagedTree: true, dshPid: 1, dir: stateDir,
+		}),
+		_queryTask: async () => ({ installed: true }),
+		_startTask: async () => {
+			writeFileSync(stamp, JSON.stringify({ at: new Date().toISOString() }));
+			taskStarted = true;
+			return { ok: true };
+		},
+		_exit: exit,
+	});
+	await assert.rejects(ctl.requestRestart(), /restart was already requested/i);
 });
 
 test('requestRestart refuses without a staged launcher, offline-safe', async t => {

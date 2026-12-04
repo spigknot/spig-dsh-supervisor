@@ -4,8 +4,8 @@
  *
  * Owns: Settings → Supervisor page (status/install/bind/toggle/restart-now)
  * and the red restart button in the sidebar footer slot.
- * No DOM overlays, no MutationObserver, no polling of foreign markup:
- * everything mounts through Cordis slots with per-contribution forks.
+ * Ordinary UI mounts through Cordis slots. Once restart is requested, the
+ * tab owns a temporary recovery surface independent of the Cordis tree.
  */
 function createSupervisorClient(require) {
   const React = require("react");
@@ -44,18 +44,24 @@ function createSupervisorClient(require) {
       disable: "Disable",
       enabling: "Working…",
       restartButtonLabel: "Restart button",
-      restartButtonHint: "Shows a red restart button in the sidebar footer with confirmation (restarts the supervised harness, ~15s).",
+      restartButtonHint: "Shows a red restart button in the sidebar footer with confirmation before restarting the supervised DSH.",
       restartNow: "Restart now",
       restartNowHint: "Works even with the footer button hidden. Asks for confirmation first.",
       restartConfirmTitle: "Restart the harness?",
-      restartConfirmHint: "The supervised DSH stops and boots again (~15s).",
+      restartConfirmHint: "The supervised DSH will briefly go offline. Keep this tab open so it can reopen automatically.",
       restartConfirmNo: "No",
       restartConfirmYes: "Yes, restart",
-      restartRestarting: "Restarting the harness…",
-      restartWaiting: "Waiting for port 3080 to come back…",
-      restartFailed: "Port 3080 did not come back in time. Check the supervisor window/logs.",
+      restartRestarting: "Requesting a restart…",
+      restartWaiting: "Waiting for DSH to come back…",
+      restartUnconfirmed: "Restart request not confirmed. Checking whether DSH comes back…",
+      restartManual: "Open DSH manually",
+      restartJoining: "Another restart is already running — following it…",
+      restartOpening: "Opening the DSH interface…",
+      restartAlreadyUp: "The harness is already back — no reload needed.",
+      restartFailed: "DSH did not confirm its return in time. You can try opening the page without restarting the server again.",
       restartUnmanaged: "This host is not supervisor-managed; reloading the page instead.",
-      restartDoNotClose: "Don't close this page — it reloads automatically.",
+      restartDoNotClose: "Don't close this page — it reloads automatically. Don't start another restart meanwhile.",
+      restartProtocolMissing: "The proxy in use does not support safe restart. Update the staged runtime and restart the wrapper from its maintenance route.",
       restartInProgress: "Restart already in progress…",
       restartOfflineError: "DSH proxy/host appears offline and no restart was requested.",
       cancel: "Cancel",
@@ -87,18 +93,24 @@ function createSupervisorClient(require) {
       disable: "Desativar",
       enabling: "Trabalhando…",
       restartButtonLabel: "Botão reiniciar",
-      restartButtonHint: "Exibe o botão vermelho ⟳ no rodapé da barra lateral com confirmação (reinicia o harness supervisionado, ~15s).",
+      restartButtonHint: "Exibe o botão vermelho ⟳ no rodapé da barra lateral com confirmação antes de reiniciar o DSH supervisionado.",
       restartNow: "Reiniciar agora",
       restartNowHint: "Funciona mesmo com o botão do rodapé oculto. Pede confirmação antes.",
       restartConfirmTitle: "Reiniciar o harness?",
-      restartConfirmHint: "O DSH supervisionado encerra e sobe de novo (~15s).",
+      restartConfirmHint: "O DSH supervisionado ficará indisponível por um momento. Mantenha esta aba aberta: ela voltará automaticamente.",
       restartConfirmNo: "Não",
       restartConfirmYes: "Sim, reiniciar",
-      restartRestarting: "Reiniciando o harness…",
-      restartWaiting: "Aguardando a porta 3080 voltar…",
-      restartFailed: "A porta 3080 não voltou a tempo. Verifique a janela/logs do supervisor.",
+      restartRestarting: "Solicitando o reinício…",
+      restartWaiting: "Aguardando o DSH voltar…",
+      restartUnconfirmed: "Pedido não confirmado. Verificando se o DSH volta…",
+      restartManual: "Abrir o DSH manualmente",
+      restartJoining: "Outro reinício já está em curso — acompanhando…",
+      restartOpening: "Abrindo a interface do DSH…",
+      restartAlreadyUp: "O harness já voltou — sem necessidade de recarregar.",
+      restartFailed: "O DSH não confirmou o retorno a tempo. Você pode tentar abrir a página sem reiniciar o servidor de novo.",
       restartUnmanaged: "Este host não é gerenciado pelo supervisor; recarregando a página.",
-      restartDoNotClose: "Não feche esta página — ela recarrega sozinha.",
+      restartDoNotClose: "Não feche esta página — ela recarrega sozinha. Não inicie outro reinício nesse meio-tempo.",
+      restartProtocolMissing: "O proxy em execução não suporta o retorno seguro. Atualize o runtime e reinicie o wrapper pela rota de manutenção.",
       restartInProgress: "Reinício já em andamento…",
       restartOfflineError: "O proxy/host do DSH parece offline e nenhum reinício foi pedido.",
       cancel: "Cancelar",
@@ -162,83 +174,195 @@ function createSupervisorClient(require) {
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  async function healthUp() {
+  const ATTEMPT_KEY = "spig-dsh-supervisor.restart.v1";
+  const GENERATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  let tabRestart = false;
+
+  function readAttempt(store) {
     try {
-      const res = await fetch("/__dsh_health", { signal: AbortSignal.timeout(3000) });
-      return res.ok;
-    } catch {
-      return false;
-    }
+      const record = JSON.parse(store?.getItem(ATTEMPT_KEY));
+      if (GENERATION_ID.test(record?.id) && GENERATION_ID.test(record?.generation) && Number.isFinite(record?.expires)) return record;
+    } catch {}
+    return null;
   }
 
-  /**
-   * Shared restart state machine (single in-flight operation).
-   * `run()` tolerates a lost RPC response: if the host already went down,
-   * the restart is treated as started and the client polls for the comeback.
-   */
-  function createRestartRunner({ connection, t, onPhase, onError, onDone, isCancelled }) {
-    let inFlight = false;
-    const cancelled = () => (typeof isCancelled === "function" ? isCancelled() : false);
+  function clearAttempt(store, id) {
+    try { if (readAttempt(store)?.id === id) store.removeItem(ATTEMPT_KEY); } catch {}
+  }
 
-    async function run() {
-      if (inFlight) return { started: false, reason: t("restartInProgress") };
-      inFlight = true;
-      onError(null);
+  function showRestartSurface(t) {
+    const el = document.createElement("section");
+    el.setAttribute("aria-label", "DSH restart");
+    el.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:flex-end;box-sizing:border-box;padding:clamp(12px,3vw,24px);background:var(--dsw-alias-bg-base,Canvas);color:var(--dsw-alias-label-primary,CanvasText);font:14px system-ui";
+    const card = document.createElement("div");
+    card.style.cssText = "box-sizing:border-box;width:min(100%,340px);padding:16px;border-radius:16px;border:1px solid var(--dsw-alias-border-l1,GrayText);background:var(--dsw-alias-bg-layer-1,Canvas);box-shadow:0 14px 36px #0003;overflow-wrap:anywhere";
+    const heading = document.createElement("div");
+    heading.style.cssText = "display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.02em";
+    const spinner = document.createElement("span");
+    spinner.setAttribute("aria-hidden", "true");
+    spinner.style.cssText = "width:16px;height:16px;border:2px solid var(--dsw-alias-border-l2,GrayText);border-top-color:var(--dsw-alias-brand-primary,LinkText);border-radius:100%;box-sizing:border-box";
+    const label = document.createElement("span");
+    label.textContent = "DeepSeek Harness";
+    heading.append(spinner, label);
+    const msg = document.createElement("p");
+    msg.setAttribute("role", "status");
+    msg.style.cssText = "margin:8px 0;color:var(--dsw-alias-label-secondary,CanvasText)";
+    const track = document.createElement("div");
+    track.setAttribute("aria-hidden", "true");
+    track.style.cssText = "margin-top:12px;height:3px;border-radius:8px;overflow:hidden;background:var(--dsw-alias-bg-layer-2,GrayText)";
+    const bar = document.createElement("div");
+    bar.style.cssText = "height:100%;width:34%;border-radius:inherit;background:var(--dsw-alias-brand-primary,LinkText)";
+    track.append(bar);
+    const link = document.createElement("a");
+    link.href = "/";
+    link.textContent = t("restartManual");
+    link.style.color = "var(--dsw-alias-brand-primary,LinkText)";
+    link.hidden = true;
+    card.append(heading, msg, track, link);
+    el.append(card);
+    document.body.append(el);
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let animations = [];
+    let failed = false;
+    function motion() {
+      animations.forEach(animation => animation.cancel());
+      animations = media.matches || failed ? [] : [
+        spinner.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1000, iterations: Infinity }),
+        bar.animate([{ transform: "translateX(-100%)" }, { transform: "translateX(300%)" }], { duration: 1650, iterations: Infinity, easing: "ease-in-out" }),
+      ];
+    }
+    motion();
+    media.addEventListener("change", motion);
+    return {
+      update(text, terminal = false) {
+        msg.textContent = text;
+        if (terminal && !failed) { failed = true; spinner.hidden = track.hidden = true; link.hidden = false; motion(); }
+      },
+      close() { media.removeEventListener("change", motion); animations.forEach(a => a.cancel()); el.remove(); },
+    };
+  }
+
+  function createRestartRunner({ connection, t, onPhase, onError, onDone, storage, nowMs, wait = sleep, surface = showRestartSurface }) {
+    const now = nowMs ?? Date.now;
+    let inFlight = false;
+    async function proxyState() {
       try {
-        onPhase(t("restartRestarting"));
-        let mode = "unknown";
-        let detail = null;
-        try {
-          const res = await Promise.race([
-            connection.rpc.call("/api", "spig-supervisor.restart", {}),
-            sleep(10000).then(() => ({ __timeout: true })),
-          ]);
-          if (res && res.ok) {
-            mode = res.value?.mode || "unknown";
-            detail = res.value?.supervisor?.reason || res.value?.supervisor?.dir || null;
-          } else if (res && res.__timeout) {
-            mode = "supervisor"; // host likely died mid-restart: treat as started
-          } else {
-            throw new Error(res?.error?.message || "restart request failed");
+        const res = await fetch("/__dsh_restart_status", { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4000) });
+        const state = res.ok && await res.json();
+        if (state?.protocol === 1 && GENERATION_ID.test(state.generation)) return state;
+      } catch {}
+      return null;
+    }
+    async function run() {
+      if (tabRestart) return { started: false, reason: t("restartInProgress") };
+      tabRestart = inFlight = true;
+      const store = storage === undefined ? storageGetWindow() : storage;
+      let record = readAttempt(store);
+      let view;
+      let navigating = false;
+      let waiting = "restartJoining";
+      const phase = (key, failure = false) => {
+        const text = t(key);
+        view?.update(text, failure);
+        if (!failure) onPhase(text);
+      };
+      const trace = stage => console.info("[supervisor/restart]", record?.id, record?.generation, stage);
+      try {
+        if (!record || record.expires <= now()) {
+          record = null;
+          const baseline = await proxyState();
+          if (!baseline?.ready) {
+            // A directly connected (unmanaged) DSH may safely report its mode;
+            // only the supervised bridge requires the versioned handoff.
+            const url = new URL(window.location.href);
+            if (url.port !== "3080") {
+              const status = await connection.rpc.call("/api", "spig-supervisor.status", {});
+              if (status?.ok && status.value?.supervisor?.managed === false) {
+                onDone({ unmanaged: true });
+                return { started: true, mode: "unmanaged" };
+              }
+            }
+            throw new Error(t("restartProtocolMissing"));
           }
-        } catch (callErr) {
-          const wentDown = !(await healthUp());
-          if (!wentDown && /paus/i.test(callErr instanceof Error ? callErr.message : String(callErr))) throw callErr;
-          if (!wentDown) throw callErr;
-          mode = "supervisor";
+          const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+          record = { id: hex.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5"), generation: baseline.generation, expires: now() + RESTART_MARKER_TTL_MS };
+          // Another tab can have claimed the restart during our preflight.
+          const concurrent = readAttempt(store);
+          if (!concurrent || concurrent.expires <= now()) {
+            try { store?.setItem(ATTEMPT_KEY, JSON.stringify(record)); } catch {}
+            view = surface(t);
+            phase("restartRestarting");
+            trace("request");
+            let timeout;
+            const timeoutToken = Symbol();
+            let result;
+            try {
+              result = await Promise.race([
+                connection.rpc.call("/api", "spig-supervisor.restart", { attemptId: record.id }),
+                new Promise(resolve => { timeout = setTimeout(() => resolve(timeoutToken), 10000); }),
+              ]);
+            } catch { result = timeoutToken; }
+            finally { clearTimeout(timeout); }
+            if (result === timeoutToken) { waiting = "restartUnconfirmed"; trace("rpc-unconfirmed"); }
+            else if (result?.ok && result.value?.mode === "supervisor") { waiting = "restartWaiting"; trace("rpc-accepted"); }
+            else if (result?.ok && result.value?.mode === "unmanaged") {
+              view.close();
+              onDone({ unmanaged: true, detail: result.value.supervisor?.reason });
+              return { started: true, mode: "unmanaged" };
+            } else throw new Error(result?.error?.message || t("restartFailed"));
+          } else record = concurrent;
         }
-        if (cancelled()) return { started: false, reason: "cancelled" };
-        if (mode === "unmanaged") {
-          onDone({ unmanaged: true, detail });
-          return { started: true, mode };
+        view ??= surface(t);
+        phase(waiting);
+        while (now() < record.expires) {
+          const state = await proxyState();
+          if (state?.ready && state.generation !== record.generation) {
+            const current = new URL(window.location.href);
+            const target = new URL("/", current.origin);
+            target.search = current.search;
+            target.hash = current.hash;
+            target.searchParams.set("_dsh_resume", `${record.id}.${state.generation}.0`);
+            phase("restartOpening");
+            trace("navigate:" + state.generation);
+            window.location.replace(target.href);
+            navigating = true;
+            return { started: true, mode: "supervisor" };
+          }
+          await wait(1500);
         }
-        // Real supervised restart (~15s): wait for the proxy to drop, then come back.
-        onPhase(t("restartRestarting"));
-        const downDeadline = Date.now() + 25000;
-        while (Date.now() < downDeadline) {
-          if (cancelled()) return { started: false, reason: "cancelled" };
-          if (!(await healthUp())) break;
-          await sleep(1000);
-        }
-        onPhase(t("restartWaiting"));
-        const upDeadline = Date.now() + 180000;
-        for (;;) {
-          if (cancelled()) return { started: false, reason: "cancelled" };
-          if (await healthUp()) break;
-          if (Date.now() > upDeadline) throw new Error(t("restartFailed"));
-          await sleep(2000);
-        }
-        onDone({ unmanaged: false });
-        return { started: true, mode };
+        throw new Error(t("restartFailed"));
       } catch (err) {
-        onError(err instanceof Error ? err.message : String(err));
-        return { started: false, reason: err instanceof Error ? err.message : String(err) };
+        trace("terminal");
+        if (view) view.update(err.message, true);
+        onError(err.message);
+        return { started: false, reason: err.message };
       } finally {
-        inFlight = false;
+        if (!navigating) {
+          if (record) clearAttempt(store, record.id);
+          tabRestart = inFlight = false;
+        }
       }
     }
-
     return { run, get inFlight() { return inFlight; } };
+  }
+
+  function storageGetWindow() {
+    try { return window.localStorage; } catch { return null; }
+  }
+
+  function RestartReady({ connection }) {
+    useEffect(() => {
+      const commit = window.__spigRestartReady;
+      if (typeof commit !== "function") return;
+      let disposed = false;
+      // This effect runs only after the shell slot is committed. Require a
+      // successful business RPC on the new connection before exposing it.
+      connection.rpc.call("/api", "spig-supervisor.get", {}).then(result => {
+        if (!disposed && result?.ok) commit();
+      }).catch(() => {});
+      return () => { disposed = true; };
+    }, [connection]);
+    return null;
   }
 
   function RestartConfirmModal({ t, busy, phase, error, unmanagedNote, onNo, onYes, onClose }) {
@@ -361,17 +485,21 @@ function createSupervisorClient(require) {
         connection, t,
         onPhase: (p) => { if (!cancelRef.current) setPhase(p); },
         onError: (m) => { if (!cancelRef.current) setError(m); },
-        onDone: ({ unmanaged, detail }) => {
+        onDone: ({ unmanaged, detail, alreadyUp }) => {
           if (cancelRef.current) return;
+          if (alreadyUp) {
+            setUnmanagedNote(t("restartAlreadyUp"));
+            setBusy(false);
+            return;
+          }
           if (unmanaged) {
             setUnmanagedNote(detail ? `${t("restartUnmanaged")} [${detail}]` : t("restartUnmanaged"));
             setBusy(false);
             setTimeout(() => { if (!cancelRef.current) window.location.reload(); }, 2500);
             return;
           }
-          window.location.reload();
+
         },
-        isCancelled: () => cancelRef.current,
       });
       await runner.run();
       if (!cancelRef.current) setBusy(false);
@@ -491,17 +619,21 @@ function createSupervisorClient(require) {
         connection, t,
         onPhase: (p) => { if (!cancelRef.current) setPhase(p); },
         onError: (m) => { if (!cancelRef.current) setRestartError(m); },
-        onDone: ({ unmanaged, detail }) => {
+        onDone: ({ unmanaged, detail, alreadyUp }) => {
           if (cancelRef.current) return;
+          if (alreadyUp) {
+            setUnmanagedNote(t("restartAlreadyUp"));
+            setBusy(false);
+            return;
+          }
           if (unmanaged) {
             setUnmanagedNote(detail ? `${t("restartUnmanaged")} [${detail}]` : t("restartUnmanaged"));
             setBusy(false);
             setTimeout(() => { if (!cancelRef.current) window.location.reload(); }, 2500);
             return;
           }
-          window.location.reload();
+
         },
-        isCancelled: () => cancelRef.current,
       });
       await runner.run();
       if (!cancelRef.current) setBusy(false);
@@ -817,6 +949,10 @@ function createSupervisorClient(require) {
       label: () => t("nav"),
       inject: () => ({ controller, connection, t }),
     }, SupervisorPage));
+
+    ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+      name: "shell.overlay", id: "spig-supervisor-restart-ready", inject: () => ({ connection }),
+    }, RestartReady));
 
     controller.refresh().catch((err) => {
       console.warn("[spig-dsh-supervisor] initial load failed:", err);

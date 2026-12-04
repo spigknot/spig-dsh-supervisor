@@ -67,15 +67,19 @@ profile checkpoints and the last recovery receipt. See [PROFILE-RECOVERY.md](PRO
   error is `unknown`, never proof of safety.
 - Managed + supervisor alive + provably inside → graceful suicide
   (`process.exit(0)` after 500 ms); the wrapper + supervisor reboot the tree
-  (~15 s). A `-Restart` fired from **inside** the victim tree is reaped by its
-  own `taskkill /T` before finishing, so it is never used there.
+  (~60 s currently). A `-Restart` fired from **inside** the victim tree is reaped by its
+  own `taskkill /T` before finishing, so it is never used there. A second
+  request within 120 s of the previous one is refused (`restart-cooldown`),
+  and the browser client joins an in-flight restart via a localStorage marker
+  instead of stacking another suicide — stacking used to kill the recovering
+  host mid-boot and strand the waiting tab on a white screen.
 - Managed + provably outside → detached `-Restart` with absolute
   `powershell.exe`, `-StateDir`, and hidden window.
 - Paused, no live supervisor, or unknown ancestry → refusal, never blind kill.
 - Unmanaged → `{ mode: 'unmanaged' }`; the client relabels the action as a
   page reload.
 
-Every attempt is appended to `S/run/restart-attempts.log`.
+Every attempt is appended to `S/run/restart-attempts.log`. The browser preflights the versioned proxy, waits for a new proxy generation, then loads a top-level document with a recovery watchdog. The watchdog stays visible until the shell contribution commits and a Supervisor RPC succeeds on that document. A bounded retry reopens the page, not the Host. See [Restart diagnostics](RESTART-DIAGNOSTICS.md) for rollout and acceptance.
 
 ## Authority & conflict
 

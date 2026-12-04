@@ -1,7 +1,123 @@
 import http from 'node:http';
 import os from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const PORT = 3080;
+const PROTOCOL = 1;
+const REVISION = createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex').slice(0, 12);
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const RESUME = '_dsh_resume';
+const MAX_HTML = 2 * 1024 * 1024;
+
+// Runs in the actual top document, before any upstream script. No dependency
+// on the DSH loader, React, bundle fetches or a second (iframe) document.
+function restartWatchdog(config) {
+  const url = new URL(location.href);
+  const clean = new URL(url);
+  clean.searchParams.delete('_dsh_resume');
+  let done = false;
+  let panel;
+  let message;
+  let open;
+  let failed = false;
+  const pt = /^pt(?:-|$)/i.test(globalThis.navigator?.language || '');
+  const text = (ptText, enText) => pt ? ptText : enText;
+  const failureText = text(
+    'O DSH não confirmou a abertura. Tente abrir a página sem reiniciar o servidor de novo.',
+    'DSH did not confirm that it opened. Try opening the page without restarting the server again.',
+  );
+  const trace = stage => console.info('[supervisor/restart]', config.id, config.generation, stage);
+  function mount() {
+    if (done || panel || !document.body) return;
+    panel = document.createElement('section');
+    panel.setAttribute('aria-label', 'DSH restart');
+    panel.setAttribute('data-spig-restart-watchdog', '');
+    const card = document.createElement('div');
+    const heading = document.createElement('strong');
+    const spinner = document.createElement('span');
+    spinner.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.textContent = 'DeepSeek Harness';
+    heading.append(spinner, label);
+    message = document.createElement('p');
+    message.setAttribute('role', 'status');
+    message.textContent = failed ? failureText : config.bootable
+      ? text('Abrindo a interface do DSH…', 'Opening the DSH interface…')
+      : text('Aguardando o DSH voltar…', 'Waiting for DSH to come back…');
+    if (failed) panel.setAttribute('data-failed', '');
+    const track = document.createElement('div');
+    track.setAttribute('aria-hidden', 'true');
+    track.append(document.createElement('span'));
+    open = document.createElement('a');
+    open.href = clean.href;
+    open.textContent = text('Abrir o DSH manualmente', 'Open DSH manually');
+    open.hidden = !failed;
+    card.append(heading, message, track, open);
+    panel.append(card);
+    document.body.append(panel);
+  }
+  // Observe only until the parser creates body (before DOMContentLoaded,
+  // which can be held indefinitely by a blocking app script).
+  const observer = new MutationObserver(() => { if (document.body) { observer.disconnect(); mount(); } });
+  if (document.body) mount(); else observer.observe(document.documentElement, { childList: true });
+  trace(config.bootable ? 'document' : 'document-unavailable');
+  const timer = setTimeout(async () => {
+    if (done) return;
+    trace('ui-timeout');
+    try {
+      if (config.retry >= 2) throw new Error('limit');
+      const res = await fetch('/__dsh_restart_status', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(4000) });
+      const state = res.ok && await res.json();
+      if (done) return;
+      if (!state || state.protocol !== 1 || !state.ready || state.generation !== config.generation) throw new Error('not ready');
+      url.searchParams.set('_dsh_resume', `${config.id}.${config.generation}.${config.retry + 1}`);
+      trace('retry');
+      if (message) message.textContent = text('Tentando abrir a interface novamente…', 'Trying to open the interface again…');
+      location.replace(url.href);
+      return;
+    } catch {
+      if (done) return;
+      failed = true;
+      panel?.setAttribute('data-failed', '');
+      if (open) open.hidden = false;
+      if (message) message.textContent = failureText;
+    }
+  }, config.bootable ? 20000 : 3000);
+  window.__spigRestartReady = () => {
+    if (done || !config.bootable) return;
+    done = true;
+    clearTimeout(timer);
+    observer.disconnect();
+    panel?.remove();
+    document.getElementById?.('spig-restart-watchdog-style')?.remove();
+    try { history.replaceState(history.state, '', clean.href); } catch {}
+    try {
+      const key = 'spig-dsh-supervisor.restart.v1';
+      if (JSON.parse(localStorage.getItem(key))?.id === config.id) localStorage.removeItem(key);
+    } catch {}
+    trace('ui-ready');
+  };
+}
+
+function resumeScript(config) {
+  const selector = '[data-spig-restart-watchdog]';
+  return `<style id="spig-restart-watchdog-style">
+html { color-scheme: light dark; background: var(--dsw-alias-bg-base, Canvas); }
+${selector} { position:fixed; inset:0; z-index:2147483647; display:flex; align-items:flex-end; box-sizing:border-box; padding:clamp(12px,3vw,24px); background:var(--dsw-alias-bg-base,Canvas); color:var(--dsw-alias-label-primary,CanvasText); font:14px system-ui; }
+${selector} > div { box-sizing:border-box; width:min(100%,340px); padding:16px; border-radius:16px; border:1px solid var(--dsw-alias-border-l1,GrayText); background:var(--dsw-alias-bg-layer-1,Canvas); box-shadow:0 14px 36px #0003; overflow-wrap:anywhere; }
+${selector} strong { display:flex; align-items:center; gap:10px; letter-spacing:.02em; }
+${selector} strong > span:first-child { width:16px; height:16px; box-sizing:border-box; border:2px solid var(--dsw-alias-border-l2,GrayText); border-top-color:var(--dsw-alias-brand-primary,LinkText); border-radius:100%; animation:spig-watchdog-spin 1s linear infinite; }
+${selector} p { margin:8px 0; color:var(--dsw-alias-label-secondary,CanvasText); }
+${selector} div[aria-hidden] { margin-top:12px; height:3px; border-radius:8px; overflow:hidden; background:var(--dsw-alias-bg-layer-2,GrayText); }
+${selector} div[aria-hidden] > span { display:block; width:34%; height:100%; border-radius:inherit; background:var(--dsw-alias-brand-primary,LinkText); animation:spig-watchdog-slide 1.65s ease-in-out infinite; }
+${selector} a { color:var(--dsw-alias-brand-primary,LinkText); }
+${selector} a[hidden], ${selector}[data-failed] strong > span:first-child, ${selector}[data-failed] div[aria-hidden] { display:none; }
+@keyframes spig-watchdog-spin { to { transform:rotate(360deg); } }
+@keyframes spig-watchdog-slide { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
+@media (prefers-reduced-motion:reduce) { ${selector} strong > span:first-child, ${selector} div[aria-hidden] > span { animation:none; } }
+</style><script>(${restartWatchdog.toString()})(${JSON.stringify(config)})</script>`;
+}
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
   'te', 'trailer', 'transfer-encoding', 'upgrade']);
 
@@ -62,6 +178,7 @@ function headersWithoutHop(headers) {
 
 export class LocalWeb {
   constructor(address = '127.0.0.1', names = []) {
+    this.generation = randomUUID();
     this.bindAddress = address;
     this.hosts = [];
     this.setHostNames(names);
@@ -185,9 +302,32 @@ export class LocalWeb {
     return headers;
   }
 
+  documentNavigation(req) {
+    return req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate'
+      && req.headers['sec-fetch-dest'] === 'document';
+  }
+
+  sendResume(res, config, html, upstreamHeaders = {}) {
+    if (res.destroyed || res.headersSent) return;
+    const body = html ?? '<!doctype html><html><head><meta charset="utf-8"></head><body><a href="/">Abrir o DSH</a></body></html>';
+    const head = /<head(?:\s[^>]*)?>/i;
+    const content = body.replace(head, match => match + resumeScript({ ...config, bootable: html !== undefined }));
+    const headers = headersWithoutHop(upstreamHeaders);
+    for (const key of ['set-cookie', 'etag', 'last-modified', 'content-encoding', 'content-md5', 'digest', 'content-digest']) delete headers[key];
+    res.writeHead(html === undefined ? 503 : 200, {
+      ...headers,
+      'cache-control': 'no-store',
+      'content-type': 'text/html; charset=utf-8',
+      'content-length': Buffer.byteLength(content),
+    }).end(content);
+  }
+
   async handle(req, res) {
-    const origin = this.origin(req);
-    if (!origin || !req.url?.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400).end();
+    // Readiness probe first, before the Host allow-list: right after a
+    // restart the proxy is already bound while the Tailscale hostnames are
+    // still being rediscovered, and the waiting tab polls from whatever Host
+    // it was opened on (e.g. the Tailscale short name). This endpoint only
+    // reports whether the upstream login page answers; it leaks no content.
     if (req.method === 'GET' && req.url === '/__dsh_health') {
       try {
         await this.credentials();
@@ -197,6 +337,8 @@ export class LocalWeb {
       }
       return;
     }
+    const origin = this.origin(req);
+    if (!origin || !req.url?.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400).end();
     const opening = req.method === 'GET' && req.url === '/' && req.headers['sec-fetch-mode'] === 'navigate'
       && req.headers['sec-fetch-dest'] === 'document';
     if ((!opening && req.headers['sec-fetch-site'] === 'cross-site') ||
@@ -204,12 +346,70 @@ export class LocalWeb {
         (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin !== origin)) {
       return res.writeHead(403).end();
     }
-    const auth = await this.credentials();
-    if (res.destroyed) return;
+    if (req.method === 'GET' && req.url === '/__dsh_restart_status') {
+      const ready = await this.credentials().then(() => true, () => false);
+      if (!res.destroyed) res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/json' })
+        .end(JSON.stringify({ protocol: PROTOCOL, revision: REVISION, generation: this.generation, ready }));
+      return;
+    }
+    // Already-deployed clients can still land here after a wrapper upgrade.
+    if (req.method === 'GET' && req.url === '/__dsh_reopen') {
+      return res.writeHead(409, { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8' })
+        .end('<!doctype html><title>DSH</title><p>Esta aba usa um botão de reinício antigo.</p><a href="/">Abrir o DSH</a>');
+    }
+    let path = req.url;
+    let recovery;
+    if (this.documentNavigation(req) && req.url.includes(RESUME)) {
+      const url = new URL(req.url, origin);
+      if (url.searchParams.has(RESUME)) {
+        const [id, generation, retry, extra] = url.searchParams.get(RESUME).split('.');
+        if (url.pathname !== '/' || extra !== undefined || !UUID.test(id) || !UUID.test(generation) || !/^[0-2]$/.test(retry)) {
+          return res.writeHead(400).end();
+        }
+        recovery = { id, generation, retry: Number(retry) };
+        if (generation !== this.generation) return this.sendResume(res, recovery);
+        url.searchParams.delete(RESUME);
+        path = url.pathname + url.search;
+      }
+    }
+    const auth = await this.credentials().catch(error => {
+      if (!recovery) throw error;
+      this.sendResume(res, recovery);
+      return null;
+    });
+    if (!auth || res.destroyed) return;
+    const requestHeaders = this.upstreamHeaders(req, auth);
+    if (recovery) {
+      requestHeaders['accept-encoding'] = 'identity';
+      delete requestHeaders['if-none-match'];
+      delete requestHeaders['if-modified-since'];
+    }
     const upstream = http.request({
-      host: '127.0.0.1', port: auth.port, method: req.method, path: req.url,
-      headers: this.upstreamHeaders(req, auth),
+      host: '127.0.0.1', port: auth.port, method: req.method, path,
+      headers: requestHeaders,
     }, response => {
+      if (recovery) {
+        if (response.statusCode !== 200 || !/^text\/html\b/i.test(response.headers['content-type'] || '') ||
+            ![undefined, 'identity'].includes(response.headers['content-encoding']) || response.headers['content-security-policy']) {
+          response.resume();
+          this.sendResume(res, recovery);
+          return;
+        }
+        const chunks = [];
+        let size = 0;
+        response.on('error', () => this.sendResume(res, recovery));
+        response.on('data', chunk => {
+          size += chunk.length;
+          if (size > MAX_HTML) { this.sendResume(res, recovery); response.destroy(); }
+          else chunks.push(chunk);
+        });
+        response.on('end', () => {
+          const html = Buffer.concat(chunks).toString('utf8');
+          if (/<head(?:\s[^>]*)?>/i.test(html)) this.sendResume(res, recovery, html, response.headers);
+          else this.sendResume(res, recovery);
+        });
+        return;
+      }
       const headers = headersWithoutHop(response.headers);
       delete headers['set-cookie'];
       const prefix = 'http://' + auth.host;
@@ -222,8 +422,10 @@ export class LocalWeb {
     res.once('close', () => upstream.destroy());
     upstream.on('error', () => {
       if (res.headersSent) res.destroy();
+      else if (recovery) this.sendResume(res, recovery);
       else if (!res.destroyed) res.writeHead(502).end();
     });
+    if (recovery) upstream.setTimeout(6000, () => upstream.destroy());
     req.pipe(upstream);
   }
 

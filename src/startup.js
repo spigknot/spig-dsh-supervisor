@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { RESTART_MIN_INTERVAL_MS } from "./client/restart-policy.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,6 +59,32 @@ function logAttempt(dir, line) {
       "utf8",
     );
   } catch {}
+}
+
+/** Stamp file of the last accepted supervised restart (run/last-restart.json). */
+function lastRestartPath(dir) {
+  return join(dir, "run", "last-restart.json");
+}
+
+function readLastRestartMs(dir) {
+  try {
+    const raw = readFileSync(lastRestartPath(dir), "utf8").replace(/^\uFEFF/u, "");
+    const at = Date.parse(JSON.parse(raw)?.at);
+    return Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastRestartMs(dir, nowMs) {
+  try {
+    const runDir = join(dir, "run");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(lastRestartPath(dir), JSON.stringify({ at: new Date(nowMs).toISOString() }) + "\n", "utf8");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export const DEFAULT_BUNDLE_AUTOSTART_ROOT = fileURLToPath(
@@ -371,7 +398,7 @@ export function createStartupController(options = {}) {
   }
 
   /**
-   * Trigger a REAL harness restart (~15s).
+   * Trigger a REAL harness restart (~60s boot).
    *
    * Preferred path: this host exits gracefully and the wrapper + supervisor
    * boot a fresh tree on port 3080 (the designed recovery path — a killer
@@ -423,7 +450,21 @@ export function createStartupController(options = {}) {
     return { supervisor: latest, recovered: false };
   }
 
-  async function requestRestart() {
+  function assertRestartCooldown() {
+    // The stamp survives the suicide and applies across tabs and browsers.
+    const lastRestartMs = readLastRestartMs(stateDir);
+    if (Number.isFinite(lastRestartMs)) {
+      const ageMs = Date.now() - lastRestartMs;
+      if (ageMs < RESTART_MIN_INTERVAL_MS) {
+        const ageSec = Math.max(0, Math.floor(ageMs / 1000));
+        const err = new Error(`A restart was already requested ${ageSec}s ago; wait for it to finish instead of stacking another one.`);
+        logAttempt(stateDir, `refused: restart-cooldown (${ageSec}s since last request)`);
+        throw err;
+      }
+    }
+  }
+
+  async function requestRestart(attemptId) {
     if (process.platform !== "win32" && typeof options._querySupervisor !== "function") {
       throw new Error("Harness restart is only supported on Windows");
     }
@@ -431,7 +472,7 @@ export function createStartupController(options = {}) {
       throw new Error("autostart launcher script not found");
     }
     let supervisor = await querySupervisorFn();
-    logAttempt(stateDir, `request mode=${supervisor.managed ? "managed" : "unmanaged"} paused=${supervisor.paused} supervised=${supervisor.supervisorRunning} inTree=${supervisor.inManagedTree} dir=${supervisor.dir} pid=${supervisor.dshPid ?? "-"} reason=${supervisor.reason ?? "-"}`);
+    logAttempt(stateDir, `request id=${attemptId ?? "legacy"} mode=${supervisor.managed ? "managed" : "unmanaged"} paused=${supervisor.paused} supervised=${supervisor.supervisorRunning} inTree=${supervisor.inManagedTree} dir=${supervisor.dir} pid=${supervisor.dshPid ?? "-"} reason=${supervisor.reason ?? "-"}`);
     if (supervisor.paused) {
       const err = new Error("Automatic restart is paused. Resume it first (Spig Supervisor → Startup).");
       logAttempt(stateDir, `refused: ${err.message}`);
@@ -439,6 +480,16 @@ export function createStartupController(options = {}) {
     }
     if (!supervisor.managed) {
       return { mode: "unmanaged", supervisor };
+    }
+    assertRestartCooldown();
+    // Publish the runtime before starting recovery or accepting a restart:
+    // both the recovery task and the replacement wrapper load from disk.
+    try {
+      syncRuntimeIfInstalled();
+    } catch (cause) {
+      const err = new Error(`Runtime sync before restart failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      logAttempt(stateDir, `refused: ${err.message}`);
+      throw err;
     }
     let recoveredSupervisor = false;
     if (!supervisor.supervisorRunning) {
@@ -450,8 +501,11 @@ export function createStartupController(options = {}) {
         logAttempt(stateDir, `refused: ${err.message}`);
         throw err;
       }
+      // Another request can accept a restart while recovery is in flight.
+      assertRestartCooldown();
     }
     if (supervisor.inManagedTree && supervisor.supervisorRunning) {
+      writeLastRestartMs(stateDir, Date.now());
       logAttempt(stateDir, `suicide: exiting host so the supervisor reboots wrapper pid ${supervisor.dshPid}`);
       setTimeout(() => exitFn(), 500);
       return { mode: "supervisor", method: "suicide", supervisor, ...(recoveredSupervisor ? { recoveredSupervisor: true } : {}) };
@@ -460,6 +514,7 @@ export function createStartupController(options = {}) {
       // Different instance than this host: we are OUTSIDE its tree, so a
       // spawned `-Restart` cannot reap itself — the configuration that works
       // from a terminal.
+      writeLastRestartMs(stateDir, Date.now());
       const args = psFileArgs(supervisor.scriptPath, "-Restart");
       args.splice(4, 0, "-WindowStyle", "Hidden");
       if (supervisor.passStateDir) args.push("-StateDir", supervisor.stateDir);

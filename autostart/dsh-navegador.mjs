@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LocalWeb } from './local-web-proxy.mjs';
@@ -42,11 +42,15 @@ function readBindConfig(stateDir) {
   }
 }
 
+function resolveStateDir() {
+  return process.env.DSH_AUTOSTART_STATE_DIR?.trim()
+    || fileURLToPath(new URL('..', import.meta.url));
+}
+
 function resolveBindMode() {
   const envMode = String(process.env.DSH_BIND_MODE || '').trim().toLowerCase();
   if (envMode === 'loopback' || envMode === 'lan-tailscale') return envMode;
-  const stateDir = process.env.DSH_AUTOSTART_STATE_DIR?.trim()
-    || fileURLToPath(new URL('..', import.meta.url));
+  const stateDir = resolveStateDir();
   const found = readBindConfig(stateDir);
   if (found.bindMode) return found.bindMode;
   if (found.invalid) {
@@ -63,6 +67,78 @@ const bindAddress = bindMode === 'lan-tailscale' ? '0.0.0.0' : '127.0.0.1';
 const computerName = String(process.env.COMPUTERNAME || '').trim().toLowerCase();
 const localHostNames = ['127.0.0.1', 'localhost', ...(computerName ? [computerName, `${computerName}.local`] : [])];
 const proxy = new LocalWeb(bindAddress, localHostNames);
+// Last-known Tailscale identity, persisted after each successful discovery.
+// Right after a restart the proxy binds port 3080 before `tailscale status`
+// answers, and in that window a tab opened on the Tailscale hostname (e.g.
+// taguai:3080) would be rejected with 400 until rediscovery finishes.
+// Pre-seeding closes that window; the live discovery below overwrites these
+// values within seconds, so a stale file never sticks.
+const TAILNET_HOSTS_FILE = 'tailnet-hosts.json';
+function cleanNameList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter(item => typeof item === 'string' && item.length > 0 && item.length < 256).slice(0, 64);
+}
+function persistTailnet(stateDir, peers, hostNames) {
+  try {
+    writeFileSync(join(stateDir, TAILNET_HOSTS_FILE), JSON.stringify({
+      at: new Date().toISOString(), peers: peers.slice(0, 64), hostNames: hostNames.slice(0, 64),
+    }));
+  } catch {}
+}
+const tailnetStateDir = resolveStateDir();
+
+// Boot-phase tracing (append-only, best-effort): one line per milestone with
+// elapsed ms since wrapper start. Read with the launcher/hub/subscription
+// logs to split a slow boot into DSH-core vs proxy-vs-login phases.
+const bootT0 = Date.now();
+function traceEvent(message) {
+  try {
+    mkdirSync(join(tailnetStateDir, 'run'), { recursive: true });
+    appendFileSync(
+      join(tailnetStateDir, 'run', 'boot-trace.log'),
+      `[+${Date.now() - bootT0}ms] ${message}\n`,
+    );
+  } catch {}
+}
+traceEvent('wrapper start');
+// Upstream stdout capture (capped, tokens redacted): DSH core boot logs are
+// otherwise discarded by this wrapper. One boot's worth of lines is enough
+// to see plugin-mount phases when diagnosing a slow boot.
+const CHILD_OUTPUT_FILE = 'child-output.log';
+const CHILD_OUTPUT_LINE_CAP = 120;
+let childOutputLines = 0;
+try {
+  mkdirSync(join(tailnetStateDir, 'run'), { recursive: true });
+  appendFileSync(
+    join(tailnetStateDir, 'run', CHILD_OUTPUT_FILE),
+    `===== boot ${new Date().toISOString()} =====\n`,
+  );
+} catch {}
+function captureChildOutput(chunk) {
+  if (childOutputLines >= CHILD_OUTPUT_LINE_CAP) return;
+  try {
+    const elapsed = Date.now() - bootT0;
+    const safe = String(chunk)
+      .replace(/([?&]token=)[^\s&]+/gi, '$1[redacted]')
+      .replace(/(dsh-auth-[^;\s]+)/gi, 'dsh-auth-[redacted]');
+    const lines = safe.split(/\r?\n/).slice(0, 20);
+    mkdirSync(join(tailnetStateDir, 'run'), { recursive: true });
+    appendFileSync(
+      join(tailnetStateDir, 'run', CHILD_OUTPUT_FILE),
+      lines.map((line) => `[+${elapsed}ms] ${line}`).join('\n') + '\n',
+    );
+    childOutputLines += lines.length;
+  } catch {}
+}
+try {
+  const persisted = JSON.parse(readFileSync(join(tailnetStateDir, TAILNET_HOSTS_FILE), 'utf8'));
+  const peers = cleanNameList(persisted?.peers);
+  const hostNames = cleanNameList(persisted?.hostNames);
+  if (peers.length > 0 || hostNames.length > 0) {
+    proxy.setTailnetPeers(peers);
+    proxy.setHostNames([...localHostNames, ...hostNames]);
+  }
+} catch {}
 let tailnetTimer;
 let tailnetFailures = 0;
 // Don't serve stale tailnet peers forever: after 8 consecutive failed
@@ -73,6 +149,7 @@ function noteTailnetFailure() {
   if (tailnetFailures === 8) {
     proxy.setTailnetPeers([]);
     proxy.setHostNames([...localHostNames]);
+    persistTailnet(tailnetStateDir, [], []);
   }
 }
 const child = spawn(join(install, 'DeepSeek Harness.exe'), [
@@ -86,14 +163,37 @@ let buffer = '';
 for (const stream of [child.stdout, child.stderr]) {
   stream.setEncoding('utf8');
   stream.on('data', chunk => {
+    captureChildOutput(chunk);
     if (!starting) return;
+    if (buffer.length === 0) traceEvent('first child output');
     buffer = (buffer + chunk).slice(-8192);
     const match = buffer.match(/dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\/[^\s]+)\s/);
     if (!match) return;
     starting = false;
+    traceEvent('dsh web line received');
     proxy.open(match[1]).then(result => {
       if (!result.address) return fail('Não foi possível liberar a porta local 3080.');
       clearTimeout(startup);
+      traceEvent(`proxy bound ${result.address}`);
+      // Poll the loopback health endpoint until the upstream login warms up.
+      // This timestamp splits "DSH core still booting" from "proxy waiting".
+      let healthLogged = false;
+      const healthStart = Date.now();
+      const healthTimer = setInterval(async () => {
+        if (healthLogged || Date.now() - healthStart > 300000) {
+          clearInterval(healthTimer);
+          return;
+        }
+        try {
+          const res = await fetch('http://127.0.0.1:3080/__dsh_health', { signal: AbortSignal.timeout(2000) });
+          if (res.ok) {
+            healthLogged = true;
+            clearInterval(healthTimer);
+            traceEvent('first health 200');
+          }
+        } catch {}
+      }, 1000);
+      let tailnetLogged = false;
       async function refreshTailnet() {
         let self;
         try {
@@ -107,8 +207,15 @@ for (const stream of [child.stdout, child.stderr]) {
         const selfIps = running ? (self.Self?.TailscaleIPs || []) : [];
         const peers = running ? Object.values(self.Peer || self.Peers || {}).flatMap(peer => peer.TailscaleIPs || []) : [];
         const dns = running ? self.Self?.DNSName?.replace(/\.$/, '') : '';
-        proxy.setTailnetPeers([...selfIps, ...peers]);
-        proxy.setHostNames([...localHostNames, ...selfIps, ...(dns ? [dns, dns.split('.')[0]] : [])]);
+        const tailnetPeers = [...selfIps, ...peers];
+        const tailnetNames = [...selfIps, ...(dns ? [dns, dns.split('.')[0]] : [])];
+        proxy.setTailnetPeers(tailnetPeers);
+        proxy.setHostNames([...localHostNames, ...tailnetNames]);
+        persistTailnet(tailnetStateDir, tailnetPeers, tailnetNames);
+        if (!tailnetLogged) {
+          tailnetLogged = true;
+          traceEvent('tailnet refreshed');
+        }
       }
       if (bindMode === 'lan-tailscale') {
         void refreshTailnet();

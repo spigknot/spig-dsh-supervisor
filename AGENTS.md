@@ -11,6 +11,8 @@ Operational notes for coding agents working in `D:\Projetos\spig-dsh-supervisor`
 - The DSH host may remount plugins in-process, **or** keep previously loaded ESM modules cached until a full supervisor restart (the wrapper `dsh-navegador.mjs` tree, not just the child `DeepSeek Harness.exe ... web`).
 - Staged runtime changes apply only after re-sync + supervisor restart (the launcher keeps the old `dsh-web-launcher.ps1` in memory). `supervisorOutdated` in `spig-supervisor.status` reports exactly this.
 
+- For restart regressions, use [the restart diagnostic runbook](docs/RESTART-DIAGNOSTICS.md); a healthy port is not evidence of a recovered tab.
+
 ## Commands & gates
 - **Git on this Windows host:** the inherited shell environment may set `GIT_CONFIG_COUNT` without matching keys; prefix git commands with `$env:GIT_CONFIG_COUNT='0'` (PowerShell) or `GIT_CONFIG_COUNT=0`.
 - **Validation:** run `npm run build && npm run check && npm test` before every commit. Never use `--no-verify` or `--force`.
