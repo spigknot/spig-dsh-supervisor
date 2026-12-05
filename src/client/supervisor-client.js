@@ -13,7 +13,7 @@ function createSupervisorClient(require) {
   const { useState, useEffect, useCallback, useRef } = React;
 
   const NS = "settings.spigSupervisor";
-  const RED = "#ff6b6b";
+  const RED = "#ff0000";
   const RESTART_ICON = "M4 4v6h6M20 20v-6h-6M19.5 9a7.5 7.5 0 0 0-13-3.5L4 8M4.5 15a7.5 7.5 0 0 0 13 3.5L20 16";
 
   const LOCALES = {
