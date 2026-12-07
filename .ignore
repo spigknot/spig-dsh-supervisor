@@ -1,0 +1,26 @@
+# Contexto de busca (ripgrep do harness) — não é .gitignore.
+#
+# Objetivo: manter gerados e artefatos fora da busca textual sem esconder
+# fonte que alguém precisa ler. Só entra aqui o que é (a) gerado por script,
+# (b) artefato, (c) lockfile, ou (d) texto grande que ninguém lê linha a linha.
+#
+# Quem cobra isto: `node scripts/code-map.mjs --check` (parte do `npm run check`).
+#   R2  este arquivo tem de existir na raiz e estar na listagem do repo.
+#   R3  texto >= 200 KB precisa casar um padrão abaixo; guia de agente
+#       aninhado (AGENTS.md/CLAUDE.md fora da raiz) idem, em qualquer tamanho.
+#   R4  padrão (inclusive `!`) que não case nenhum arquivo existente falha.
+#       Por isso aqui só entram padrões com alvo real hoje — nada de prevenção.
+#
+# REGRA DURA: fonte grande editada à mão NUNCA fica fora da busca. Neste repo
+# não há nenhuma: o maior fonte é docs/history/AUTOSTART_MIGRATION_FINAL_PLAN.md
+# (69 KB) e segue pesquisável.
+#
+# Estado de execução (logs/, run/, backup/, config.json) e o lockfile ficam no
+# .gitignore: o ripgrep já os descarta por lá, então repeti-los aqui seria
+# padrão obsoleto para o R4.
+#
+# Allowlist: fonte grande editada à mão, precisa permanecer pesquisável.
+# Formato: uma linha `!caminho` (hoje nenhuma precisa).
+
+# (a) Gerado por scripts/build.mjs — paridade comparada byte a byte pelo `check`.
+lib/client.js

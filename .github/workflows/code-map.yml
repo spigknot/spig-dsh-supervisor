@@ -1,0 +1,32 @@
+name: code-map
+
+# Map gates only, no releases:
+#   1. lib/client.js parity with the client sources;
+#   2. root router (MAPA-SUPERVISOR.md) routes + block mirrored in AGENTS.md;
+#   3. inventory coverage of docs/MAPA-SUPERVISOR.md;
+#   4. the two map gates' own fixtures, so a broken checker fails here too.
+# No npm install, no build artifact, no deploy, no secrets.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: lib/client.js parity
+        run: node scripts/build.mjs --check
+      - name: root map routes and mirrored block
+        run: node scripts/code-map.mjs --check
+      - name: detail map inventory coverage
+        run: node scripts/check-map-inventory.mjs
+      - name: map gate fixtures
+        run: node --test test/code-map.test.mjs test/check-map-inventory.test.mjs

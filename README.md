@@ -40,9 +40,16 @@ and [docs/CUTOVER.md](docs/CUTOVER.md).
 
 ```powershell
 npm run build   # rebuild lib/client.js (UI)
-npm run check   # syntax + ASCII + allowlist + client parity
+npm run check   # syntax + ASCII + allowlist + client parity + both code-map gates
 npm test        # full offline test suite
 ```
+
+The code map is enforced, not decorative: `MAPA-SUPERVISOR.md` (root) is the
+task router and `docs/MAPA-SUPERVISOR.md` holds the file inventory. Both gates
+run inside `npm run check` and in CI on every push/pull request; run them alone
+with `node scripts/code-map.mjs --check` and
+`node scripts/check-map-inventory.mjs`. There is no git hook here — do not
+install one.
 
 > **Note (Windows / DSH):** if the inherited environment sets `GIT_CONFIG_COUNT`
 > without matching keys, prefix git commands with `$env:GIT_CONFIG_COUNT='0'`.

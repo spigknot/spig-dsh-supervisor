@@ -1,8 +1,35 @@
 # Mapa do plugin `spig-dsh-supervisor`
 
 > Documento de consulta: o que o plugin faz e **onde** está implementado.
-> Fonte: leitura do código em 05/12/2026. Comentários curtos; para o "porquê"
-> detalhado, ver os docs citados na §11.
+> **Varredura completa em 06/12/2026** (commit `c712018`), **revalidada em
+> segunda varredura independente na mesma data**: constantes numéricas,
+> contagens, códigos HTTP, ordens de slot e usos (prod vs. teste) conferidos
+> contra o código. Comentários curtos; para o "porquê" detalhado, ver os
+> docs na §10. Achados que o código ainda não corrigiu estão na §11.
+>
+> **Ponto de entrada:** [MAPA-SUPERVISOR.md](../MAPA-SUPERVISOR.md) (raiz) tem o
+> roteador `Rotas por tarefa`. Este arquivo é o detalhe por seção (§2–§12) e o
+> **inventário arquivo→função** que o gate `scripts/check-map-inventory.mjs`
+> confere — as rotas não são duplicadas aqui.
+
+## Panorama (leia primeiro)
+
+Escala em 06/12/2026 (`git ls-files`, working tree = HEAD): **27 fontes de
+produção (~5,8k linhas)** — `src/` (7 arquivos, ~2,4k), runtime staged
+`autostart/` (13 arquivos, ~2,6k), `ops/` (2, ~0,5k), `scripts/` (3),
+`lib/index.js` + `cordis.patch.yml` — mais 15 arquivos de teste (~2,6k) e
+`lib/client.js` gerado (1,1k, nunca ler para orientação).
+
+Hotspots (metade do risco em 4 arquivos): `supervisor-client.js` (969),
+`dsh-web-launcher.ps1` (799), `startup.js` (538), `local-web-proxy.mjs` (467).
+
+Camadas: cliente browser (§4) → RPC (§3) → host (§2) → launcher staged (§5);
+estado em disco (§6) é o contrato entre todos. Rotas críticas: restart
+(`createRestartRunner` → `requestRestart` → suicide/`-Restart` → watchdog) e
+recovery do YAML (`profile-recovery.ps1` + `registerProfileCheckpoint`).
+
+Divergências, defeitos conhecidos e histórico do que cada revisão corrigiu
+moram num lugar só: §11. Este Panorama não os duplica de propósito.
 
 ## 0. Escopo e fronteira
 
@@ -36,6 +63,8 @@ desinstala a tarefa de logon.
 
 ## 2. Host — núcleo (`lib/index.js`, `src/*.js`)
 
+<!-- inventario: coluna=2 -->
+
 | Símbolo | Arquivo | Comentário |
 |---|---|---|
 | `name`, `inject: ["connection"]`, `Config` | `lib/index.js` | Manifesto Cordis; `Config` declara `taskName/healthUrl/statePath/settingsPath/autostartDir` como `z.any()`. |
@@ -50,14 +79,14 @@ desinstala a tarefa de logon.
 | `setEnabled(enabled, {bindMode})` | `src/startup.js` | Executa **o instalador staged** (`-Action Install/Remove -StateDir ... [-BindMode]`), `cwd` no runtime, timeout 30 s; devolve status + `output`. |
 | `querySupervisor()` | `src/startup.js` | Roda o launcher staged com `-Status` (sem efeito), lê o JSON da última linha e classifica ancestralidade via `locateInTree` (`inside`/`outside`/`unknown`). |
 | `locateInTree(pid)` | `src/startup.js` | Cadeia de PIDs via CIM (até 24 níveis). Cadeia vazia em erro = `unknown`, nunca "seguro matar". |
-| `requestRestart(attemptId)` | `src/startup.js` | Decide entre suicídio (`process.exit(0)` após 500 ms), `-Restart` destacado por `spawn`, recusa ou `{mode:'unmanaged'}`. Loga tudo em `run/restart-attempts.log`. |
+| `requestRestart(attemptId)` | `src/startup.js` | `managed` → suicídio (`process.exit(0)` após 500 ms) se `inManagedTree`; `-Restart` destacado por `spawn` se fora da árvore (`!inManagedTree`) **com supervisor vivo**; `{mode:'unmanaged'}` se não gerenciado; erro se gerenciado sem supervisor vivo. **Ancestralidade `unknown` vira `inManagedTree: false` e cai no ramo remoto quando há supervisor** — só o controle manual (`supervisor-control.ps1`) recusa no inconclusivo. Loga tudo em `run/restart-attempts.log`. |
 | `tryRecoverSupervisor(current)` | `src/startup.js` | Se o supervisor caiu, dispara a tarefa agendada e faz poll (6 s / 500 ms) até `supervisorRunning`. Aborta se ficar `paused`. |
 | `assertRestartCooldown()` | `src/startup.js` | Recusa novo restart se `run/last-restart.json` for mais recente que `RESTART_MIN_INTERVAL_MS` (120 s). Vale entre abas e navegadores. |
 | `logAttempt`, `readLastRestartMs`, `writeLastRestartMs` | `src/startup.js` | Trilha append-only e carimbo de cooldown; sobrevivem ao suicídio do processo. |
-| `AUTOSTART_RUNTIME_FILES`, `AUTOSTART_MANIFEST_VERSION=2`, `DEFAULT_TASK_NAME`, `DEFAULT_HEALTH_URL` | `src/startup.js` | Constantes que amarram allowlist, manifest, tarefa (`DSH Browser Supervisor`) e saúde (`http://127.0.0.1:3080/__dsh_health`). |
+| `AUTOSTART_RUNTIME_FILES`, `AUTOSTART_MANIFEST_VERSION=2`, `DEFAULT_TASK_NAME`, `DEFAULT_HEALTH_URL` | `src/startup.js` | Constantes que amarram allowlist, manifest, tarefa (`DSH Browser Supervisor`) e saúde (`http://127.0.0.1:3080/__dsh_health`). `DEFAULT_AUTOSTART_DIR` é export órfão (nenhum consumidor no repo). |
 | `defaultAutostartStateDir` | `src/startup.js` | **Deliberadamente não herda** `DSH_AUTOSTART_STATE_DIR`/`DSH_AUTOSTART_DIR` (evita operar no tree de outro plugin). |
 | `classifyOwnership(input)` | `src/ownership.js` | Classificador **puro**: `transition` → `owned` → `legacy-staged` → `legacy-active` → `foreign` → `clean` → `unknown`. |
-| `collectOwnership(...)` | `src/ownership.js` | Coleta evidência real: ação da tarefa (`-File`/`-StateDir`), manifest, donos da :3080 via netstat, PIDs verificados e lock de migração. Runners injetáveis (teste offline). |
+| `collectOwnership(...)` | `src/ownership.js` | Coleta evidência: ação da tarefa (`-File`/`-StateDir`), manifest, donos da :3080 via netstat, PIDs **lidos** de `run/*.json` e lock de migração. **Os PIDs aqui são só inteiros parseados** (`defaultReadVerifiedPid`), sem checagem de creation-time — a verificação ±1 s existe no launcher/instalador, não neste coletor. **O "lock" é qualquer subdiretório em `migration/`**, inclusive transação já finalizada. Nunca passa `legacyEvidence` (só teste cobre `legacy-active`). Runners injetáveis (teste offline). |
 | `detectToolkitConflict(ctx)` | `src/ownership.js` | Bloqueia mutações quando um toolkit < 2.0.0 (sem `generalApiVersion: 2`) ainda está instalado. Nunca lança. |
 | `dispatchSupervisorRpc`, `registerSupervisorRpc`, `fetchRouteFor` | `src/rpc.js` | Seis rotas Fetch em `/api/spig-supervisor.<endpoint>`; exige `application/json`, envelope `client-request` e `method` exato. |
 | `registerProfileCheckpoint(ctx, ...)` | `src/profile-checkpoint.js` | Escuta `app-boot/config-reload`, valida estágio canônico e manda **só o digest** ao launcher (`-CheckpointHash`), com debounce 400 ms e retry só em exit 75. |
@@ -70,7 +99,7 @@ desinstala a tarefa de logon.
 | `spig-supervisor.update` | `{ restartButton: boolean }` | Grava preferência (atômico). |
 | `spig-supervisor.status` | — | `getStatus()` + `ownership`/`ownershipReason`. |
 | `spig-supervisor.setStartup` | `{ enabled: boolean, bindMode?: 'loopback'\|'lan-tailscale' }` | Instala/remove a tarefa. Recusa trocar `bindMode` com a tarefa instalada (`supervisor/maintenance-required`). |
-| `spig-supervisor.querySupervisor` | — | Diagnóstico puro do launcher staged. |
+| `spig-supervisor.querySupervisor` | — | Diagnóstico puro do launcher staged. **Sem consumidor na UI** — só operador/API e testes. |
 | `spig-supervisor.restart` | `{ attemptId?: uuid }` | Reinício supervisionado; `attemptId` é só rastreio. |
 
 Códigos de erro: `supervisor/bad-request`, `supervisor/conflict`, `supervisor/maintenance-required`, `supervisor/not-found`, `supervisor/error`, `gateway/bad-request`.
@@ -78,39 +107,48 @@ Códigos de erro: `supervisor/bad-request`, `supervisor/conflict`, `supervisor/m
 
 ## 4. Cliente browser (`src/client/`)
 
+<!-- inventario: coluna=2 -->
+
 | Símbolo | Arquivo | Comentário |
 |---|---|---|
-| `createSupervisorClient(require)` | `supervisor-client.js` | Fábrica do módulo; exporta `name`, `inject: [slots, connection, locale]`, `apply`, `mountSupervisor`, `createSupervisorClientController`, `createRestartRunner`. |
-| `LOCALES` (en, pt-BR) | `supervisor-client.js` | Strings da UI embutidas no bundle (o `locale/*.json` só carrega metadados). |
-| `SupervisorPage` | `supervisor-client.js` | Página **Settings → Supervisor**: status, liga/desliga autostart, `bindMode` (travado se instalado), toggle do botão, **Restart now**, avisos de `outdated`/conflito. |
-| `RestartFooterButton` | `supervisor-client.js` | Botão vermelho ⟳ no slot `sidebar.footer.action` (id `spig-supervisor-restart`, `order: 10000`), montado/desmontado via fork Cordis conforme a preferência. |
-| `RestartConfirmModal` | `supervisor-client.js` | Modal acessível: foco em *Não*, Escape cancela, spinner + barra durante o trabalho. |
-| `createRestartRunner(...)` | `supervisor-client.js` | Coração do reinício no browser: preflight `GET /__dsh_restart_status` (exige `protocol === 1`), **um** RPC, espera geração nova, navega para `/?_dsh_resume=<id>.<gen>.0` preservando search/hash. |
-| `RestartReady` | `supervisor-client.js` | Componente em `shell.overlay`: só chama `window.__spigRestartReady()` depois que um RPC `get` real responde no documento novo. |
-| `createSupervisorController(...)` | `supervisor-client.js` | Cache de settings/status + `syncFooterFork()` (monta/desmonta o fork com guarda de geração). |
-| `ensureSupervisorStyle()`, `ToggleSwitch` | `supervisor-client.js` | CSS de animações injetado uma vez; switch acessível (`role="switch"`). |
-| `restart-policy.js` | `restart-policy.js` | Constantes/política puras. **Só `RESTART_MARKER_TTL_MS` é usado pelo cliente**; o resto (`shouldJoinRestart`, `nextStability`, `bootScriptPaths`, `cacheBustedLocation`, `hostRestartAllowed`…) existe para testes/paridade. `build.mjs` concatena este arquivo com `export ` removido. |
+| `createSupervisorClient(require)` | `src/client/supervisor-client.js` | Fábrica do módulo; exporta `name`, `inject: [slots, connection, locale]`, `apply`, `mountSupervisor`, `createSupervisorClientController`, `createRestartRunner`, `SUPERVISOR_SETTINGS_NS` (usado em teste). |
+| `LOCALES` (en, pt-BR) | `src/client/supervisor-client.js` | Strings da UI embutidas no bundle (o `locale/*.json` só carrega metadados). |
+| `SupervisorPage` | `src/client/supervisor-client.js` | Página **Settings → Supervisor**: status, liga/desliga autostart, `bindMode` (travado se instalado), toggle do botão, **Restart now**, avisos de `outdated`/conflito. |
+| `RestartFooterButton` | `src/client/supervisor-client.js` | Botão vermelho ⟳ no slot `sidebar.footer.action` (id `spig-supervisor-restart`, `order: 10000`), montado/desmontado via fork Cordis conforme a preferência. |
+| `RestartConfirmModal` | `src/client/supervisor-client.js` | Modal acessível: foco em *Não*, Escape cancela, spinner + barra durante o trabalho. |
+| `createRestartRunner(...)` | `src/client/supervisor-client.js` | Coração do reinício no browser: preflight `GET /__dsh_restart_status` (exige `protocol === 1`), **um** RPC, espera geração nova, navega para `/?_dsh_resume=<id>.<gen>.0` preservando search/hash. **Fallback com defeito (ver §11.10):** fora da :3080 sem `ready`, consulta `spig-supervisor.status` e testa `supervisor.managed`, campo que `status` nunca devolve — o ramo `unmanaged` por essa via é inalcançável. |
+| `RestartReady` | `src/client/supervisor-client.js` | Componente em `shell.overlay`: só chama `window.__spigRestartReady()` depois que um RPC `get` real responde no documento novo. |
+| `createSupervisorController(...)` | `src/client/supervisor-client.js` | Cache de settings/status + `syncFooterFork()` (monta/desmonta o fork com guarda de geração). |
+| `ensureSupervisorStyle()`, `ToggleSwitch` | `src/client/supervisor-client.js` | CSS de animações injetado uma vez; switch acessível (`role="switch"`). |
+| constantes e helpers de política | `src/client/restart-policy.js` | Constantes/política puras, **16 exports**. Em produção só se usam **2**: `RESTART_MARKER_TTL_MS` (cliente) e `RESTART_MIN_INTERVAL_MS` (host). **12 têm cobertura de teste mas nenhum chamador de produção** (`RESTART_MARKER_KEY`, `RESTART_STABLE_REQUIRED`, `readRestartMarker`, `writeRestartMarker`, `clearRestartMarker`, `shouldJoinRestart`, `nextStability`, `hostRestartAllowed`, `decodeHtmlAttribute`, `bootScriptPaths`, `isJavaScriptContentType`, `cacheBustedLocation`). **2 não têm referência nem em teste**: `RESTART_ORPHAN_AGE_MS`, `RESTART_SETTLE_MS`. `build.mjs` concatena o módulo inteiro no bundle com `export ` removido. |
+
+**Nota sobre `red`:** `RED` foi trocado de `#ff6b6b` para `#ff0000` (commit `23bf44a`, 05/12/2026) e é a única fonte de cor do botão, do spinner e das bordas de erro.
+
+**Ramos/mensagens sem produtor (ver §11.12):** o runner nunca envia `alreadyUp`, então os dois ramos `onDone({ ..., alreadyUp })` e a mensagem `restartAlreadyUp` são inalcançáveis; o getter `inFlight` do runner não tem leitor (a guarda ativa é `tabRestart`). Chaves de locale definidas e nunca lidas via `t()`: `ownershipLabel`, `enable`, `disable`, `enabling`, `restartOfflineError`.
 
 Chave de storage da tentativa: `spig-dsh-supervisor.restart.v1` (`{id, generation, expires}`, TTL 180 s) — serve para uma segunda aba "entrar" no reinício em curso em vez de disparar outro.
 
 ## 5. Runtime staged — o que o Windows executa (`autostart/`)
 
+<!-- inventario: coluna=1 -->
+
 Imutável no pacote; copiado por SHA-256 para `$DSH_HOME/plugins/spig-dsh-supervisor/autostart/runtime/`. Estado operacional (`config.json`, `run/`, `logs/`, `backup/`) fica **ao lado**, nunca dentro do pacote.
 
 | Arquivo | Papel | Comentário |
 |---|---|---|
-| `dsh-navegador.mjs` | Wrapper | Valida :3080 existente, resolve `bindMode`, spawna o DSH interno (`ELECTRON_RUN_AS_NODE=1`, porta efêmera, `--patch` do picker), sobe o proxy, faz trace em `run/boot-trace.log`, captura stdout do filho em `run/child-output.log` (120 linhas, tokens redigidos), descobre Tailscale a cada 15 s e cai para loopback após 8 falhas. |
-| `local-web-proxy.mjs` (`LocalWeb`) | Proxy :3080 | Sem login: descobre e reaproveita o cookie `dsh-auth-*` do upstream (cache 5 min). Endpoints próprios: `/__dsh_health` (teste de login, corpo `ok`), `/__dsh_restart_status` (`protocol`, `revision`, `generation`, `ready`), `/__dsh_reopen` (410/409 para aba de cliente antigo). Filtro de peer/Origin/Host; WebSocket por `upgrade()`. |
-| `restartWatchdog(config)` (embutido no proxy) | Watchdog de retorno | Injetado no `<head>` de toda navegação de documento com `_dsh_resume`. Mostra card, tenta reabrir até 2×, expõe `window.__spigRestartReady`. Independe de React/bundle. |
-| `dsh-picker-browse.patch.yml` | Fix de sessão 0 | Desliga `directory-picker` nativo e insere o par `browse` (host + client). Passado só ao processo filho via `--patch`. |
-| `dsh-web-launcher.ps1` | Supervisor persistente | Processo PowerShell que fica vivo: mutex único, adota instância verificada da porta, gate de perfil, spawn, health por posse exclusiva da porta + corpo `ok`, carência 180 s, 3 falhas → restart, backoff 2 s→60 s, detecção de update por fingerprint de conteúdo, checkpoint no boot verificado. Ações: sem flag (supervisionar), `-Status`, `-Pause`, `-Stop`, `-Start`, `-Restart`, `-CheckpointHash`. |
-| `supervisor-control.ps1` | Dispatcher seguro | Uma única ação explícita (`-Status [-ProbeHealth]`, `-Start`, `-Pause`, `-Stop`, `-Restart`, `-Control`). Resolve o **par** staged+state, autofixa o home quando rodado do stage, verifica a tarefa canônica e prova que o shell está **fora** da árvore antes de Stop/Restart. |
-| `install-supervisor.ps1` | Instala/remove a tarefa | Só roda do stage canônico (exit 3). Cria tarefa `DSH Browser Supervisor` (Interactive/Limited, trigger AtLogOn, `RestartCount 999`, `IgnoreNew`), runner VBS oculto, shim `dsh`, atalho do painel, `config.json`; guarda migração cross-dir (exit 6/7) e neutraliza `iniciar-harness.vbs` legado. |
-| `profile-recovery.ps1` | Checkpoint/restauração | Dois slots checksummed (`latest.json`/`previous.json`) em `backup/profile-web/`. Só restaura patch **inteiramente NUL**. Segue o lock do escritor do DSH (`package.json.lock` + claim de takeover), grava intenção antes, usa `File.Replace` e preserva o deslocado como `cordis.patch.yml.corrupt-supervisor-<guid>`. |
-| `dsh-control.ps1` | Painel WinForms | Só existe enquanto aberto. Botões: Resume/Start, Pause, Restart, Stop, Open Web, Logs + linha de prontidão e estado do patch. Também atende `-ShimDispatch` (comando `dsh web`). |
-| `install-control-shortcut.ps1` | Atalho `DSH Control.lnk` | Aponta para `powershell.exe` + `dsh-control.ps1`, com `-StateDir` fixado. `-Uninstall` remove. |
-| `setup.cmd` / `control-dsh.cmd` | Entradas de console | Atalhos finos para `supervisor-control.ps1` (normal / `-Control`). |
-| `README.md`, `LICENSE` | Texto | Crédito da base MIT (`Ghost011118/dsh-autostart`) e contrato de comandos. |
+| `autostart/dsh-navegador.mjs` | Wrapper | Valida :3080 existente, resolve `bindMode`, spawna o DSH interno (`ELECTRON_RUN_AS_NODE=1`, porta efêmera, `--patch` do picker), sobe o proxy, faz trace em `run/boot-trace.log`, captura stdout do filho em `run/child-output.log` (120 linhas, tokens redigidos), descobre Tailscale a cada 15 s e cai para loopback após 8 falhas. |
+| `autostart/local-web-proxy.mjs` | Proxy :3080 (`LocalWeb`) + watchdog | Sem login: descobre e reaproveita o cookie `dsh-auth-*` do upstream (cache 5 min) e injeta `x-dsh-local: 1` nas respostas. Endpoints próprios: `/__dsh_health` (**fora** do allow-list de Host — `200 ok` só prova que o login responde), `/__dsh_restart_status` (`protocol`, `revision`, `generation`, `ready`), `/__dsh_reopen` (**409**, aba de cliente antigo — **sem nenhum consumidor no repo**, só compatibilidade). Filtro de peer/Origin/Host; `403` cross-origin; WebSocket por `upgrade()`. O `restartWatchdog(config)` vive no mesmo arquivo: injetado no `<head>` de toda navegação de documento com `_dsh_resume`, mostra card, reabre até 2× e expõe `window.__spigRestartReady` sem depender de React/bundle. |
+| `autostart/dsh-picker-browse.patch.yml` | Fix de sessão 0 | Desliga `directory-picker` nativo e insere o par `browse` (host + client). Passado só ao processo filho via `--patch`. |
+| `autostart/dsh-autostart/dsh-web-launcher.ps1` | Supervisor persistente | Processo PowerShell que fica vivo: mutex único, adota instância verificada da porta, gate de perfil, spawn, health por posse exclusiva da porta + corpo `ok`, carência 180 s, 3 falhas → restart, backoff 2 s→60 s, checkpoint no boot verificado. Ações: sem flag (supervisionar), `-Status`, `-Pause`, `-Stop`, `-Start`, `-Restart`, `-CheckpointHash`. **Código após `if ($ChildCmd)` (spawn direto `dsh web` + fingerprint de update) é inalcançável no fluxo atual**: `$ChildCmd` sempre recebe o node nas linhas 74–80, então o ramo customizado sempre retorna primeiro. Comportamento de update (`updated`/fingerprint/`Wait-ChildExit` com `initialFingerprint`) fica morto junto. |
+| `autostart/dsh-autostart/supervisor-control.ps1` | Dispatcher seguro | Uma única ação explícita (`-Status [-ProbeHealth]`, `-Start`, `-Pause`, `-Stop`, `-Restart`, `-Control`). Resolve o **par** staged+state, autofixa o home quando rodado do stage, verifica a tarefa canônica e prova que o shell está **fora** da árvore antes de Stop/Restart. |
+| `autostart/dsh-autostart/install-supervisor.ps1` | Instala/remove a tarefa | Só roda do stage canônico (exit 3). Cria tarefa `DSH Browser Supervisor` (Interactive/Limited, trigger AtLogOn, `RestartCount 999`, `IgnoreNew`), runner VBS oculto, shim `dsh`, atalho do painel, `config.json`; guarda migração cross-dir (exit 6/7) e neutraliza `iniciar-harness.vbs` legado. |
+| `autostart/dsh-autostart/profile-recovery.ps1` | Checkpoint/restauração | Dois slots checksummed (`latest.json`/`previous.json`) em `backup/profile-web/`. Só restaura patch **inteiramente NUL**. Segue o lock do escritor do DSH (`package.json.lock` + claim de takeover), grava intenção antes, usa `File.Replace` e preserva o deslocado como `cordis.patch.yml.corrupt-supervisor-<guid>`. |
+| `autostart/dsh-autostart/dsh-control.ps1` | Painel WinForms | Só existe enquanto aberto. Botões: Resume/Start, Pause, Restart, Stop, Open Web, Logs + linha de prontidão e estado do patch. Também atende `-ShimDispatch` (comando `dsh web`). |
+| `autostart/dsh-autostart/install-control-shortcut.ps1` | Atalho `DSH Control.lnk` | Aponta para `powershell.exe` + `dsh-control.ps1`, com `-StateDir` fixado. `-Uninstall` remove. |
+| `autostart/dsh-autostart/setup.cmd` | Entrada de console | Atalho fino para `supervisor-control.ps1` (normal). |
+| `autostart/dsh-autostart/control-dsh.cmd` | Entrada de console | Atalho fino para `supervisor-control.ps1 -Control`. |
+| `autostart/dsh-autostart/README.md` | Texto | Contrato de comandos da base MIT (`Ghost011118/dsh-autostart`). |
+| `autostart/dsh-autostart/LICENSE` | Texto | Licença da base. |
 
 ## 6. Estado em disco (produção)
 
@@ -120,58 +158,82 @@ Imutável no pacote; copiado por SHA-256 para `$DSH_HOME/plugins/spig-dsh-superv
 |---|---|
 | `S/config.json` | `{version:1, bindMode}` — `loopback` ou `lan-tailscale`. |
 | `S/run/supervisor.json` | `{pid, startTimeUtc, kind:"supervisor"}` — identidade do PowerShell vivo. |
-| `S/run/dsh-web.json` | `{pid, startTimeUtc, kind:"custom"}` — identidade do wrapper. PID só vale se criação bater em ±1 s. |
+| `S/run/dsh-web.json` | `{pid, startTimeUtc, kind:"custom"}` — identidade do wrapper. A checagem PID + creation-time ±1 s existe no launcher/instalador/`supervisor-control`; o coletor do host (`collectOwnership`) só lê o inteiro, sem verificar criação. |
 | `S/run/restart-attempts.log` | Trilha append-only de cada pedido/recusa/erro de restart. |
 | `S/run/last-restart.json` | Carimbo do último restart aceito (base do cooldown de 120 s). |
-| `S/run/pause.sentinel`, `stop.sentinel` | Pausa do restart automático (o `stop` é legado). |
-| `S/run/boot-trace.log`, `run/child-output.log` | Marcos de boot (ms) e stdout do DSH com tokens redigidos. |
-| `S/run/tailnet-hosts.json` | Últimos peers/DNS do Tailscale, para o proxy aceitar Host correto logo após reiniciar. |
+| `S/run/pause.sentinel` | Pausa o restart automático. `stop.sentinel` é legado: só lido e removido, nenhum código atual o cria. |
+| `S/run/boot-trace.log`, `S/run/child-output.log` | Marcos de boot (ms) e stdout do DSH com tokens redigidos (wrapper). O launcher redireciona o filho customizado em `S/run/child-stdout.log` / `S/run/child-stderr.log`. |
+| `S/tailnet-hosts.json` | **Na raiz de `S/`, não em `run/`**: últimos peers/DNS do Tailscale, para o proxy aceitar o Host correto logo após reiniciar. |
 | `S/run/dsh-web-launcher-hidden.vbs` | Runner oculto gerado pelo instalador. |
 | `S/runtime/` + `manifest.json` | Cópia staged + `{version:2, packageVersion, sourceSha256, launcherSha256, syncedAt, launcherSyncedAt, files}`. |
 | `S/logs/launcher-*.log` | Log por execução do supervisor (`launcher-<stamp>-<pid>.log`). |
 | `S/backup/profile-web/` | `latest.json`, `previous.json`, `last-restore.json` (recuperação do YAML). |
+| `S/backup/DSH-Browser-Supervisor-task-before-boot.xml` | Backup da tarefa de logon gravado pelo instalador (raiz de `backup/`, fora de `profile-web/`). |
 | `$DSH_HOME/plugins/spig-dsh-supervisor/settings.json` | Preferência: `{version:1, settings:{restartButton}}`. |
 | `$DSH_HOME/plugins/spig-dsh-supervisor/migration/<GUID>/` | `snapshot.json`, `original-task.xml`, `journal.jsonl`, `receipt.json`, `worker.ps1` (cutover). |
 | `%LOCALAPPDATA%\Programs\DSH-Web-Command\` | `dsh.cmd` (marcador `REM DSH_FIXED_WEB_SHIM_V1`), `dsh-shim.ps1`, `shim-targets.json` (UTF-8, caminhos como dado). |
 
+**Saúde (`-Status -ProbeHealth`)** devolve `{paused, supervisorRunning, dshRunning, dshPid, port, installDir, stateDir, logDir, healthOk, webHealth, profileRecovery}`. `webHealth` tem 4 estados: `ready` (dono único da porta + PID rastreado + corpo `ok`), `not-ready`, `unknown` (falha de inventário — **não** conta como falha), `not-probed`. `healthOk` é `true`/`false`/`null` — nunca confundir processo vivo com web pronto.
+
+**Sinais de estado:** `pause.sentinel`/`stop.sentinel` pausam o restart automático (`stop` é legado). `run/last-restart.json` é a base do cooldown de 120 s e **sobrevive ao suicídio do host** — é o que impede duas abas de empilharem restarts.
+
 ## 7. Operações pontuais (`ops/`)
+
+<!-- inventario: coluna=1 -->
 
 | Arquivo | Papel | Comentário |
 |---|---|---|
-| `split-cutover.ps1` | Handoff toolkit → supervisor | Ações `Prepare/Queue/Run/Recover/QueueRollback/Finalize`. Journal durável com estados `prepared → stopping-old → old-stopped → installing-new → verifying → committed` (+`rolling-back`/`rolled-back`/`manual-required`). Recalcula o digest staged igual ao host, arma recovery +5 min, recusa rodar dentro da árvore. Exit 0/2/3/4/5/6/7. |
-| `audit-supervisor.ps1` | Auditoria read-only | Confere tarefa (ação/SID/principal/settings), 1 launcher, PID+UTC vs `run/*.json`, dono da :3080, `config.json`, `manifest.json` v2, sentinelas ausentes, shim + PATH (1 entrada), `.lnk`, saúde `200 ok` e journal sem colisão. Exit 1 em qualquer divergência. |
+| `ops/split-cutover.ps1` | Handoff toolkit → supervisor | Ações `Prepare/Queue/Run/Recover/QueueRollback/Finalize`. Journal durável com estados `prepared → stopping-old → old-stopped → installing-new → verifying → committed` (+`rolling-back`/`rolled-back`/`manual-required`). Recalcula o digest staged igual ao host, arma recovery +5 min, recusa rodar dentro da árvore. Exit 0/2/3/4/5/6/7. |
+| `ops/audit-supervisor.ps1` | Auditoria read-only | Confere tarefa (ação/principal `Interactive`/settings — **não checa SID/UserId**; a prova de SID vive no `supervisor-control.ps1`), 1 launcher, PID+UTC vs `run/*.json`, dono da :3080, `config.json`, `manifest.json` v2, sentinelas ausentes, shim + PATH (1 entrada), `.lnk`, saúde `200 ok` e journal sem colisão. Exit 1 em qualquer divergência. |
 
 ## 8. Build, gates e empacotamento
+
+<!-- inventario: coluna=1 -->
 
 | Arquivo | Papel | Comentário |
 |---|---|---|
 | `scripts/build.mjs` | Gera `lib/client.js` | Concatena `restart-policy.js` (sem `export `) + `supervisor-client.js` dentro do `ModuleLoader`. `--check` falha se estiver fora de sincronia. |
-| `scripts/check.mjs` | Gate estático | Sintaxe JS; **ASCII puro, sem BOM** em `autostart/**` e `ops/**`; proíbe caminhos locais hardcoded em `src/`, `lib/index.js`, `scripts/`; exige os 13 arquivos staged presentes **e** publicados em `files`; verifica paridade de `lib/client.js`. |
+| `scripts/check.mjs` | Gate estático | Sintaxe JS; **ASCII puro, sem BOM** em `autostart/**` e `ops/**`; proíbe caminhos locais hardcoded em `src/`, `lib/index.js`, `scripts/`; exige os 13 arquivos staged presentes **e** publicados em `files`; verifica paridade de `lib/client.js`; roda os dois gates de mapa (rotas + inventário). |
+| `scripts/check-map-inventory.mjs` | Gate do inventário | Compara o conjunto de fontes no escopo com o conjunto declarado neste mapa: fonte sem linha (órfão), linha sem arquivo (fantasma), path repetido em tabela não chaveada e célula que não é caminho relativo exato. Lista o worktree via `git ls-files -z` já filtrado por arquivo regular no disco (remoção sem stage aparece como fantasma) e **falha fechado** sem Git. Exporta `checkInventoryCoverage`/`inventoryScopeFiles`/`worktreeFilesFrom`; CLI `node scripts/check-map-inventory.mjs`. |
+| `scripts/code-map.mjs` | Gate do roteador | Exige `## Rotas por tarefa` com tabela de 4 colunas, IDs kebab-case únicos, ≥1 link relativo existente nas colunas 3 e 4, e o bloco curado (≤900 chars) apontando para `<mapa>#rotas-por-tarefa` espelhado verbatim no `AGENTS.md`. `--sync` só reescreve esse bloco; `--check` não valida o inventário — esse é o `check-map-inventory.mjs`. |
 | `scripts/run-tests.mjs` | Runner | `node --test test/*.test.mjs`, com `DSH_AGY_DEBUG=0` por padrão. Aceita arquivos específicos. |
-| `package.json` | Manifesto | `dsh.bundle.patch` = `cordis.patch.yml`; `dsh.client` injeta connection/locale/ui-renderer/ui-settings/ui-sidebar; `files` publica `lib`, `src`, `ops`, subset de `autostart`, docs e locale. |
+| `package.json` | Manifesto | `dsh.bundle.patch` = `cordis.patch.yml`; `dsh.client` injeta connection/locale/ui-renderer/ui-settings/ui-sidebar; `files` (24 entradas) publica `lib`, `src`, `ops`, 13 arquivos de `autostart`, `cordis.patch.yml`, `icon.svg`, `README.md`, `LICENSE`, 3 docs e `locale`. |
 | `cordis.patch.yml` | Mount | Um único `insert` do plugin no perfil. |
+| `locale/en.json` | Locale do pacote | Metadados de locale (en) do bundle; as strings reais da UI vivem em `LOCALES`, dentro do `lib/client.js` gerado. |
+| `locale/pt-BR.json` | Locale do pacote | Metadados de locale (pt-BR) do bundle; idem acima. |
 
-## 9. Testes (`test/*.test.mjs`, 15 arquivos, offline)
+Derivados e estáticos (fora das tabelas de produção, só aqui): `lib/client.js`
+é **gerado** por `scripts/build.mjs` — nunca editar, nunca ler para orientação;
+`icon.svg` e `locale/*.json` são metadados (as strings reais vivem em
+`LOCALES` no bundle). Toda fonte de produção tem exatamente **uma** linha nas
+tabelas acima; nada de produção fica só nesta nota.
 
-| Arquivo | Cobre |
+## 9. Testes (`test/*.test.mjs` — 15 arquivos; 124 casos em 06/12/2026: 123 pass + 1 skip)
+
+Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a tarefa real, a porta 3080, o PATH ou o supervisor vivo.
+
+| Teste | Cobre |
 |---|---|
-| `store-migration` | Default/atômico, BOM e corrupção, import único da preferência legada, path canônico. |
-| `ownership-restart` | Todos os ramos de `classifyOwnership` + conflito de toolkit. |
-| `cutover-rollback` | Superfície de ações, guardas de ancestralidade, exits distintos, auditor read-only. |
-| `profile-checkpoint` | Snapshot no reload, retry só em exit 75, junção/symlink, PID pai. |
-| `profile-recovery` | Checkpoint verificado, restauração só de zero-filled, lock vivo/morto, junction, prontidão HTTP real, reparo antes do spawn. |
-| `supervisor-control` | SID da conta curta, pareamento stage+state, `-Start` não recadastra, prova fora-da-árvore, painel. |
-| `restart-cooldown` | Carimbo do primeiro suicídio, recusa imediata, expiração. |
-| `restart-policy` | Markers, estabilidade, URLs decodificadas, cache-bust. |
-| `autostart-startup` | Sync/allowlist/tamper, `-Status` sem escrita, instalador do checkout proibido, recuperação de supervisor, cooldown pós-recovery, S2 (LAN implícita, Remove escopado, shim sem paths). |
-| `client-lifecycle` | Exports, seção Settings, fork do rodapé monta/desmonta, sem DOM alheio. |
-| `bundle-parity-contract` | 13 arquivos na ordem canônica, paridade com baseline, APIs schemastery v3, digest estável, packlist. |
-| `supervisor-rpc` | Seis endpoints, validações, merge de ownership, modo conflito, envelope de erro. |
-| `restart-browser` | Chromium real (opcional: `SPIG_RESTART_BROWSER` + `SPIG_RESTART_BROWSER_TMP`). |
-| `restart-runner` | RPC perdido não navega em cego; proxy desconhecido recusa. |
-| `restart-return` | Protocolo HTTP identifica proxy e instala watchdog antes dos scripts do app. |
+| `test/store-migration.test.mjs` | Default/atômico, BOM e corrupção, import único da preferência legada, path canônico. |
+| `test/ownership-restart.test.mjs` | Todos os ramos de `classifyOwnership` + conflito de toolkit. |
+| `test/cutover-rollback.test.mjs` | Superfície de ações, guardas de ancestralidade, exits distintos, auditor read-only. |
+| `test/profile-checkpoint.test.mjs` | Snapshot no reload, retry só em exit 75, junção/symlink, PID pai. |
+| `test/profile-recovery.test.mjs` | Checkpoint verificado, restauração só de zero-filled, lock vivo/morto, junction, prontidão HTTP real, reparo antes do spawn. |
+| `test/supervisor-control.test.mjs` | SID da conta curta, pareamento stage+state, `-Start` não recadastra, prova fora-da-árvore, painel. |
+| `test/restart-cooldown.test.mjs` | Carimbo do primeiro suicídio, recusa imediata, expiração. |
+| `test/restart-policy.test.mjs` | Markers, estabilidade, URLs decodificadas, cache-bust. Cobre 14 dos 16 símbolos; `RESTART_ORPHAN_AGE_MS` e `RESTART_SETTLE_MS` ficam sem cobertura. |
+| `test/autostart-startup.test.mjs` | Sync/allowlist/tamper — **reparo direto do staged adulterado com SHA-256 conferido** —, `-Status` sem escrita, instalador do checkout proibido, recuperação de supervisor, cooldown pós-recovery, S2 (LAN implícita, Remove escopado, shim sem paths). |
+| `test/client-lifecycle.test.mjs` | Exports, seção Settings, fork do rodapé monta/desmonta, sem DOM alheio. |
+| `test/bundle-parity-contract.test.mjs` | 13 arquivos na ordem canônica, paridade com baseline, APIs schemastery v3, digest estável, packlist. |
+| `test/supervisor-rpc.test.mjs` | Seis endpoints, validações, merge de ownership, modo conflito, envelope de erro. |
+| `test/restart-browser.test.mjs` | Chromium real (opcional: `SPIG_RESTART_BROWSER` + `SPIG_RESTART_BROWSER_TMP`). |
+| `test/restart-runner.test.mjs` | RPC perdido não navega em cego; proxy desconhecido recusa. |
+| `test/restart-return.test.mjs` | Protocolo HTTP identifica proxy e instala watchdog antes dos scripts do app. |
+| `test/check-map-inventory.test.mjs` | Deriva do inventário em fixture temporária: fonte órfã, fantasma, basename ambíguo, prosa, duplicata, erro de git — não toca o índice real. |
 
-## 10. Docs
+## 10. Docs e raiz do repositório
+
+<!-- inventario: coluna=1 -->
 
 | Arquivo | Assunto |
 |---|---|
@@ -179,32 +241,70 @@ Imutável no pacote; copiado por SHA-256 para `$DSH_HOME/plugins/spig-dsh-superv
 | `docs/CUTOVER.md` | Interface e rollback do handoff. |
 | `docs/PROFILE-RECOVERY.md` | Escopo, garantias e limitações do recovery do YAML web. |
 | `docs/RESTART-DIAGNOSTICS.md` | Critério de aceitação (1 clique, mesma aba, sem F5) e captura de falha. |
+| `docs/MAPA-SUPERVISOR.md` | Este arquivo: detalhe por seção e inventário coberto pelo gate. |
+| `MAPA-SUPERVISOR.md` | Mapa raiz: roteador `Rotas por tarefa` (entrada de leitura). |
+| `AGENTS.md` | Regras operacionais; espelha o bloco `code-map` do mapa raiz. |
+| `README.md` | Apresentação, instalação e comandos do plugin. |
+| `LICENSE` | Licença MIT. |
 | `RECOVERY.md` | Procedimento emergencial quando o DSH não abre. |
+| `.github/workflows/code-map.yml` | CI leve push/PR: paridade do bundle e os dois gates de mapa. |
+| `icon.svg` | Ícone do plugin. |
 | `docs/INCIDENTE-2026-11-29.md` | Linha do tempo do YAML zerado (52.110 bytes). |
 | `docs/HANDOFF-supervisor-2026-11-30.md` | Contexto da sessão que endureceu tudo; lista causas raiz. |
-| `docs/history/AUTOSTART_MIGRATION_*.md` | Planos/revisões pré-split. |
+
+Planos pré-split (`docs/history/AUTOSTART_MIGRATION_FINAL_PLAN.md`,
+`AUTOSTART_MIGRATION_PLAN.md` e `AUTOSTART_MIGRATION_REVIEW.md`) são histórico e
+ficam fora do inventário: nunca são lidos para orientação.
 
 ## 11. Divergências e armadilhas detectadas
 
-Pontos em que doc e código não batem hoje — úteis antes de mexer:
+Pontos em que doc e código não batem hoje — úteis antes de mexer. **Revalidados em
+06/12/2026** contra o commit `c712018`.
 
-1. `docs/ARCHITECTURE.md` diz que o botão do rodapé usa `order: -100`; o código usa **`order: 10000`** (`supervisor-client.js`).
-2. A mesma doc descreve o retorno como "25 s down / 180 s up contra `/__dsh_health`"; o fluxo atual é **preflight de protocolo + geração + watchdog**, sem poll de saúde no cliente.
-3. `src/client/restart-policy.js` exporta vários helpers (`shouldJoinRestart`, `nextStability`, `bootScriptPaths`, `cacheBustedLocation`, `hostRestartAllowed`…) que **não são usados pelo cliente publicado** — só por testes e pela constante `RESTART_MARKER_TTL_MS`.
-4. `restart-policy.js` usa a chave `spig-dsh-supervisor.restart`; o cliente real usa `spig-dsh-supervisor.restart.v1`. São chaves distintas de propósito.
-5. `docs/MAPA-SUPERVISOR.md` (este arquivo) **não** está em `package.json > files` — não é publicado no bundle.
-6. Não há `.github/workflows` (sem CI) nem `.githooks`/`core.hooksPath` ativo: o gate `build && check && test` é manual.
-7. `.gitignore` cobre `autostart/dsh-autostart/{backup,config.json,logs,run}` — os artefatos de estado **não** são versionados.
-8. `docs/INCIDENTE-2026-11-29.md` está versionado mas contém caminhos desta máquina (`D:\Projetos\...`, `GUSTAVO\Gustavo`).
+### Doc desatualizada (código é a verdade)
+
+1. `docs/ARCHITECTURE.md` L99 diz que o botão do rodapé usa `order: -100`; o código usa **`order: 10000`** (`supervisor-client.js` L853).
+2. `docs/ARCHITECTURE.md` L103 descreve o retorno como "25 s down + 180 s up contra `/__dsh_health`"; o fluxo real é **preflight de `protocol`/`generation` em `/__dsh_restart_status` + watchdog no documento**, sem poll de saúde no cliente. `/__dsh_health` continua existindo, mas só como teste de login do upstream.
+
+### Código morto / redundante
+
+3. `src/client/restart-policy.js` tem **16 exports; 2 usados em produção** (`RESTART_MARKER_TTL_MS` no cliente, `RESTART_MIN_INTERVAL_MS` no host). **12 têm cobertura de teste mas nenhum chamador de produção**; **`RESTART_ORPHAN_AGE_MS` e `RESTART_SETTLE_MS` não têm referência nem em teste** — mortos de verdade. O bundle embarca o módulo inteiro. Candidato a poda (avaliar antes: alguns guardam intenção de política futura).
+4. `restart-policy.js` usa a chave `spig-dsh-supervisor.restart`; o cliente real usa `spig-dsh-supervisor.restart.v1`. Chaves distintas de propósito — não unificar sem migração.
+
+### Publicação e gate
+
+5. `docs/MAPA-SUPERVISOR.md` (este arquivo) **não** está em `package.json > files` (24 entradas) — não é publicado no pacote. Só beneficia quem tem o checkout.
+6. Não há `.github/workflows` (sem CI) nem `.githooks`/`core.hooksPath` ativo: o gate `build && check && test` é **manual**. Um commit que pule o gate não é pego por nada.
+7. `.gitignore` cobre `autostart/dsh-autostart/{backup,config.json,logs,run}` — os artefatos de estado **não** são versionados (confirmado em 06/12/2026: só o código era rastreado, o estado ficava untracked). Revalidar com `git status` se o `.gitignore` mudar.
+
+### Vazamento de dados locais
+
+8. `docs/INCIDENTE-2026-11-29.md` está versionado e contém caminhos desta máquina (`D:\Projetos\...`, `GUSTAVO\Gustavo`) e o nome da tailnet. É histórico, mas é o único doc com dados de ambiente.
+
+### Defeitos de fluxo confirmados na varredura independente (código é a verdade)
+
+9. **Ancestralidade `unknown` não é recusada no RPC.** `requestRestart` (`startup.js` L507–531) converte `unknown` em `inManagedTree: false` e, com supervisor vivo, dispara `-Restart` remoto. A recusa no inconclusivo existe só no controle manual (`supervisor-control.ps1` L154–165). Os invariantes da §12 refletiam a versão segura, não a implementada.
+10. **Fallback `unmanaged` do cliente consulta o campo errado.** Fora da :3080 sem `ready`, o runner lê `status.value?.supervisor?.managed` (`supervisor-client.js` L279–280), mas `status.supervisor` é o registro `{pid, startTimeUtc, kind}` — sem `managed`. Quem fornece `managed` é `querySupervisor`. Resultado: o ramo cai em `restartProtocolMissing` em vez de recarregar a página.
+11. **Ramo direto `dsh web` do launcher é inalcançável.** `$ChildCmd` é sempre preenchido com o node (linhas 74–80), então `if ($ChildCmd)` (L508) sempre retorna pelo ramo customizado; o spawn direto com `Resolve-DshBin`, o fingerprint de update (`Get-DshInstallFingerprint`) e a detecção `updated` nunca executam no fluxo atual. Válido só como hook de teste.
+12. **Símbolos do cliente sem produtor:** ramos `alreadyUp` (duas chamadas `onDone` nunca passam o campo), getter `inFlight` (sem leitor), chaves `restartAlreadyUp` (via ramo morto), `ownershipLabel`, `enable`, `disable`, `enabling`, `restartOfflineError` (definidas, nunca lidas via `t()`).
+
+### Imprecisões de descrição corrigidas nesta varredura
+
+13. `S/tailnet-hosts.json` fica na **raiz de `S/`**, não em `S/run/` (o mapa dizia `run/`).
+14. O auditor **não verifica SID** da tarefa (só `LogonType Interactive`); a prova de SID está no dispatcher, não no auditor.
+15. Os PIDs do host (`collectOwnership`) são **lidos, não verificados** contra creation-time; a verificação ±1 s vive no launcher/instalador.
+16. O "lock de migração" dispara com **qualquer subdiretório** em `migration/`, inclusive transação já finalizada (`Finalize` mantém o diretório).
 
 ## 12. Invariantes de operação
 
 - Só a cópia **staged** supervisiona/instala; o checkout nunca registra ou remove a tarefa de produção.
 - Instalar/parar de dentro da árvore viva do DSH é proibido (`taskkill /T` colhe o chamador).
-- Restart só com prova de posição: `inside` → suicídio; `outside` → `-Restart` destacado; `unknown` → recusa.
+- Restart pelo RPC: `inside` + supervisor vivo → suicídio; `outside`/`unknown` + supervisor vivo → `-Restart` destacado; gerenciado sem supervisor vivo → erro (recuperação tenta rearmar a tarefa antes). **Só o controle manual recusa no inconclusivo** — não tratar `unknown` como recusa garantida no Host (ver §11.9).
 - Recuperação de perfil só para patch **inteiramente NUL**, só com checkpoint verificado, nunca escolhendo backup antigo sozinho.
 - PS1/CMD staged: ASCII puro, sem BOM. Sem caminho de usuário hardcoded em `src/`/`lib/index.js`/`scripts/`.
 - Nunca logar tokens, cookies, XML de tarefa ou linhas de comando completas com segredo; saúde só afirma `200` + corpo `ok`.
 - Alterou um arquivo staged → atualizar allowlist em `src/startup.js`, `package.json`, as **duas** listas do `split-cutover.ps1` e os testes de paridade.
 - Alterou `src/client/*` → `npm run build` obrigatório (`lib/client.js`).
 - Alterou PowerShell → só vale depois de re-sync **e** restart do supervisor (ou novo logon); a própria UI sinaliza com `supervisorOutdated`.
+- Fronteira de camadas (proibido misturar): host (`src/*.js`, `lib/index.js`) nunca toca DOM/`window`/`document` — plataforma só via `node:` e PowerShell destacado; cliente (`src/client/*`) nunca importa `node:`, `child_process` nem acessa disco; staged (`autostart/`) nunca é editado pelo Host em runtime, só republicado por SHA-256.
+- Arquivo novo/removido em produção exige exatamente **uma** linha nova/removida nas tabelas (§2–§9) + os 4 lugares da allowlist quando for staged; gerado e estático nunca entram em tabela.

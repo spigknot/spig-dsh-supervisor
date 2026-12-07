@@ -8,12 +8,18 @@
  * 3. Rejects hardcoded local user/project paths (both `/` and `\`).
  * 4. Verifies each allowlisted runtime file is present and published.
  * 5. Verifies lib/client.js parity with the client sources.
+ * 6. Verifies the code map: the root router (MAPA-SUPERVISOR.md) passes
+ *    scripts/code-map.mjs --check (routes + verbatim block mirrored in
+ *    AGENTS.md) and the inventory in docs/MAPA-SUPERVISOR.md covers every
+ *    production source with no ghosts.
  */
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildClientBundle } from './build.mjs';
+import { checkCodeMap } from './code-map.mjs';
+import { checkInventoryCoverage } from './check-map-inventory.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -91,4 +97,18 @@ if (actualClient !== expectedClient) {
 	process.exit(1);
 }
 
-console.log(`check ok: ${syntaxTargets.length} syntax-checked, ${scriptFiles.length} PS1/CMD ASCII-verified, ${AUTOSTART_RUNTIME_FILES.length} staged files present and published, lib/client.js parity verified.`);
+// Code map gate 1: the root router (routes + curated block mirrored in AGENTS.md).
+const codeMap = checkCodeMap({ root: ROOT, mapName: 'MAPA-SUPERVISOR.md' });
+if (codeMap.errors.length > 0) {
+	console.error(`check failed: MAPA-SUPERVISOR.md route table or code-map block out of sync:\n- ${codeMap.errors.join('\n- ')}`);
+	process.exit(1);
+}
+
+// Code map gate 2: the detail inventory (orphan sources and ghost lines).
+const inventory = checkInventoryCoverage();
+if (inventory.errors.length > 0) {
+	console.error(`check failed: ${inventory.mapPath} inventory out of sync:\n- ${inventory.errors.join('\n- ')}`);
+	process.exit(1);
+}
+
+console.log(`check ok: ${syntaxTargets.length} syntax-checked, ${scriptFiles.length} PS1/CMD ASCII-verified, ${AUTOSTART_RUNTIME_FILES.length} staged files present and published, lib/client.js parity verified, ${codeMap.routes} map routes with a synced block, map inventory ${inventory.covered}/${inventory.scopeFiles} sources covered.`);
