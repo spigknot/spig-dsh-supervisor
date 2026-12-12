@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
+	GIT_ENV_OVERRIDES,
 	GIT_FILES_ARGS,
 	checkInventoryCoverage,
 	inventoryScopeFiles,
@@ -139,6 +140,26 @@ test('inventory: git -z output is split on NUL and keeps untracked-not-ignored f
 
 test('inventory: the default git invocation covers tracked plus untracked-not-ignored paths', () => {
 	assert.deepEqual(GIT_FILES_ARGS, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+});
+
+test('inventory: the default git invocation sanitizes a broken inherited GIT_CONFIG_COUNT', () => {
+	assert.deepEqual(GIT_ENV_OVERRIDES, { GIT_CONFIG_COUNT: '0' });
+});
+
+test('inventory: a row shorter than the declared path column is reported, not skipped', t => {
+	const mapText = [
+		'<!-- inventario: coluna=2 -->',
+		'| Símbolo | Arquivo |',
+		'|---|---|',
+		'| só-uma-célula |',
+		'',
+	].join('\n');
+	const result = checkInventoryCoverage({
+		root: fixture(t),
+		mapText,
+		worktreeFiles: [],
+	});
+	assert.ok(result.errors.some((e) => /shorter than the declared path column/u.test(e)), JSON.stringify(result.errors));
 });
 
 test('inventory: a tracked source deleted from disk without staging is a ghost', t => {

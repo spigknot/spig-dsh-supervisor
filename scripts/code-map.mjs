@@ -1,5 +1,6 @@
 /**
- * Gate único do mapa do código (rotas por tarefa + espelho do bloco curado).
+ * Gate único do mapa do código (rotas por tarefa + espelho do bloco curado,
+ * mais o orçamento de contexto R1–R4).
  *
  * O que este script garante (e o que ele NÃO garante):
  * - mapa raiz (`MAPA-*.md`) tem o heading `## Rotas por tarefa` com uma tabela de
@@ -10,10 +11,15 @@
  *   sem Git, o gate falha fechado em vez de adivinhar;
  * - o bloco entre `<!-- code-map:begin -->` e `<!-- code-map:end -->` (linhas
  *   únicas exatas) aponta para o mapa (`<mapa>#rotas-por-tarefa`), cabe em
- *   `MAX_BLOCK_CHARS` e está espelhado verbatim no `AGENTS.md`;
+ *   `MAX_BLOCK_CHARS` (contagem sobre o bloco normalizado) e está espelhado
+ *   verbatim no `AGENTS.md`;
  * - `--sync` reescreve SÓ esse bloco no `AGENTS.md`, preservando BOM, EOL real
  *   do arquivo, prefixo e sufixo byte a byte, e não escreve nada quando o
  *   próprio `AGENTS.md` não tem os marcadores ou quando a validação falha.
+ * - R1: `AGENTS.md` da raiz ≤ `MAX_AGENTS_BYTES` (5000 B UTF-8);
+ * - R2/R3/R4: `.ignore` da raiz obrigatório e rastreado, texto grande
+ *   (≥200 KiB) coberto, guias de agente aninhados efetivamente fora da busca
+ *   (inclusive via `rg --files`) e nenhum padrão obsoleto.
  *
  * O resto do mapa é manual de propósito: cobertura de inventário (órfãos,
  * versão, contagens, bytes de bundle) vive no gate nativo de cada repo e não é
@@ -22,7 +28,7 @@
  * Uso:
  *   node scripts/code-map.mjs --check
  *   node scripts/code-map.mjs --sync
- *   node scripts/code-map.mjs --check --root=<repo> --map=MAPA-TOOLKIT.md
+ *   node scripts/code-map.mjs --check --root=<repo> --map=MAPA-SUPERVISOR.md
  *
  * API (usada por `scripts/check.mjs` e por `test/code-map.test.mjs`):
  *   checkCodeMap({ root, mapName, listRepoFiles })
@@ -78,7 +84,7 @@ function probeRepoDir() {
 
 export const CODE_MAP_BEGIN = '<!-- code-map:begin -->';
 export const CODE_MAP_END = '<!-- code-map:end -->';
-/** Teto de caracteres do bloco curado, entre os marcadores. */
+/** Teto de caracteres do bloco curado normalizado, entre os marcadores. */
 export const MAX_BLOCK_CHARS = 900;
 /** Mínimo útil de rotas na tabela. */
 export const MIN_ROUTES = 4;

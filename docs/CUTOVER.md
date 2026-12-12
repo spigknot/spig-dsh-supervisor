@@ -11,7 +11,7 @@ tree (its `taskkill /T` would reap the caller mid-cutover).
 ## Interface
 
 ```powershell
-$SupervisorRepo = 'D:\Projetos\spig-dsh-supervisor'
+$SupervisorRepo = '<caminho-do-checkout-deste-repositorio>'
 $Ops = Join-Path $SupervisorRepo 'ops\split-cutover.ps1'
 $Tx  = [guid]::NewGuid().ToString('D')
 & $Ops -Action Prepare -DshHome $H -Transaction $Tx -SupervisorRepo $SupervisorRepo
@@ -51,7 +51,7 @@ rollback — only a newly planned migration.
 ## Verify
 
 ```powershell
-& 'D:\Projetos\spig-dsh-supervisor\ops\audit-supervisor.ps1' -DshHome $H -ExpectedBindMode lan-tailscale -Transaction $Tx
+& (Join-Path $SupervisorRepo 'ops\audit-supervisor.ps1') -DshHome $H -ExpectedBindMode lan-tailscale -Transaction $Tx
 ```
 
 The auditor is read-only and exits non-zero on any divergence: exactly one

@@ -14,8 +14,9 @@ Comece por [Rotas por tarefa](MAPA-SUPERVISOR.md#rotas-por-tarefa): leia só as 
 35–45 linhas (a tabela), depois o trecho exato do arquivo dono e o teste/guia da 4ª coluna.
 Se faltar a rota, busque o símbolo de forma delimitada no diretório da área; não abra o
 mapa inteiro nem varra `src/`, `autostart/`, `ops/`.
-Limite dos gates: `node scripts/code-map.mjs --check` valida só as rotas e o espelho deste
-bloco; `npm run check` acrescenta a cobertura do inventário em `docs/MAPA-SUPERVISOR.md`.
+Limite dos gates: `node scripts/code-map.mjs --check` valida rotas, espelho deste bloco,
+teto de bytes do `AGENTS.md` (R1) e orçamento do `.ignore` (R2–R4); `npm run check`
+acrescenta a cobertura do inventário em `docs/MAPA-SUPERVISOR.md`.
 Manutenção: `node scripts/code-map.mjs --sync` antes de `--check`.
 <!-- code-map:end -->
 
@@ -36,6 +37,6 @@ Manutenção: `node scripts/code-map.mjs --sync` antes de `--check`.
 - **Cutover danger:** any command that stops/installs the real supervisor must run from a shell **outside** the live `dsh-navegador.mjs` tree (a `taskkill /T` from inside reaps the caller). Only `ops/split-cutover.ps1` via the Task Scheduler worker performs the handoff; see `docs/CUTOVER.md`.
 
 ## Safety invariants
-- Staged scripts (`autostart/**/*.ps1`, `autostart/**/*.cmd`) must stay pure ASCII (`<= 0x7F`), no BOM — enforced by `npm run check`.
-- No hardcoded user/project paths in `src/`, `lib/index.js`, or `scripts/` — enforced by `npm run check`.
+- Staged scripts (`autostart/**/*.ps1`, `autostart/**/*.cmd`, and the `ops/**/*.ps1`/`.cmd` covered by the same gate) must stay pure ASCII (`<= 0x7F`), no BOM — enforced by `npm run check`.
+- No hardcoded user/project paths in `src/`, `lib/index.js`, or `scripts/` — enforced by `npm run check` against four patterns applied to `.js`/`.mjs` files only (it is a tripwire, not a proof).
 - Never log tokens, cookies, task XML, or full command lines with secrets. Health checks only assert HTTP 200 + body `ok`.

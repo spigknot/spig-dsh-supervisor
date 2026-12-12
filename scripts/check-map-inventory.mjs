@@ -106,7 +106,10 @@ export function declaredInventoryPaths(mapText) {
 			tables.push({ column, paths: rows });
 			continue; // header row
 		}
-		if (cells.length < active) continue;
+		if (cells.length < active) {
+			problems.push(`inventory row shorter than the declared path column (${cells.length} cell(s), need column ${active}): ${line.trim()}`);
+			continue;
+		}
 		if (cells.every((cell) => /^:?-{3,}:?$/u.test(cell))) continue; // separator row
 		const match = EXACT_PATH.exec(cells[active - 1]);
 		if (!match || !isRootRelativePath(match[1])) {
@@ -121,11 +124,17 @@ export function declaredInventoryPaths(mapText) {
 
 export const GIT_FILES_ARGS = ['ls-files', '-z', '--cached', '--others', '--exclude-standard'];
 
+/** Sanitizers applied to every git invocation: a broken inherited
+ * GIT_CONFIG_COUNT (set without matching KEY/VALUE vars) must not break
+ * the gate on this host — same treatment as scripts/code-map.mjs. */
+export const GIT_ENV_OVERRIDES = { GIT_CONFIG_COUNT: '0' };
+
 function defaultRunGit(root) {
 	return execFileSync('git', GIT_FILES_ARGS, {
 		cwd: root,
 		encoding: 'utf8',
 		stdio: ['ignore', 'pipe', 'pipe'],
+		env: { ...process.env, ...GIT_ENV_OVERRIDES },
 	});
 }
 
@@ -234,5 +243,5 @@ if (isMain) {
 		console.error(`check-map-inventory FAILED (${mapPath}):\n- ${result.errors.join('\n- ')}`);
 		process.exit(1);
 	}
-	console.log(`inventory ok: ${result.covered}/${result.scopeFiles} sources covered by ${mapPath} (${result.declared} declared paths, no ghosts, no duplicates).`);
+	console.log(`inventory ok: ${result.covered}/${result.scopeFiles} sources covered by ${mapPath} (${result.declared} declared paths, no ghosts, no unkeyed duplicates).`);
 }

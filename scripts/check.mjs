@@ -10,8 +10,9 @@
  * 5. Verifies lib/client.js parity with the client sources.
  * 6. Verifies the code map: the root router (MAPA-SUPERVISOR.md) passes
  *    scripts/code-map.mjs --check (routes + verbatim block mirrored in
- *    AGENTS.md) and the inventory in docs/MAPA-SUPERVISOR.md covers every
- *    production source with no ghosts.
+ *    AGENTS.md + R1 AGENTS.md byte budget + R2/R3/R4 .ignore budget) and
+ *    the inventory in docs/MAPA-SUPERVISOR.md covers every production
+ *    source with no ghosts.
  */
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
