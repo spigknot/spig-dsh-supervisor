@@ -229,29 +229,133 @@ function Get-ManagedPid {
   return $null
 }
 
+function Get-RecordStartUtc($Record) {
+  if (-not $Record -or -not $Record.startTimeUtc) { return $null }
+  try {
+    if ($Record.startTimeUtc -is [DateTime]) { return ([DateTime]$Record.startTimeUtc).ToUniversalTime() }
+    return [DateTimeOffset]::Parse([string]$Record.startTimeUtc,
+      [Globalization.CultureInfo]::InvariantCulture,
+      [Globalization.DateTimeStyles]::RoundtripKind).UtcDateTime
+  } catch { return $null }
+}
+
+function Get-ProcessInstanceState([int]$ProcessId) {
+  # Separates a failed lookup ('unknown') from an empty result ('absent'),
+  # so a CIM failure is never mistaken for a process that exited.
+  try {
+    $item = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop
+  } catch { return 'unknown' }
+  if (-not $item) { return 'absent' }
+  return 'present'
+}
+
+function Get-TrackedInstanceIdentity([int]$ProcessId, $ExpectedStartUtc) {
+  # One classification for the tracked instance: 'same' (proven identical),
+  # 'gone' (confirmed absent or PID reused by a newer instance) or
+  # 'unknown' (lookup failed or creation time unreadable). Doubt is never
+  # treated as gone, so callers preserve state instead of forgetting a
+  # process they could not prove exited.
+  $state = Get-ProcessInstanceState $ProcessId
+  if ($state -eq 'unknown') { return 'unknown' }
+  if ($state -eq 'absent') { return 'gone' }
+  if (-not $ExpectedStartUtc) { return 'unknown' }
+  $created = Get-ProcessCreationUtc $ProcessId
+  if (-not $created) { return 'unknown' }
+  if ([Math]::Abs(($created - $ExpectedStartUtc).TotalSeconds) -gt 1) { return 'gone' }
+  return 'same'
+}
+
+function Test-ProcessInstanceGone([int]$ProcessId, $ExpectedStartUtc) {
+  return (Get-TrackedInstanceIdentity $ProcessId $ExpectedStartUtc) -eq 'gone'
+}
+
+function Wait-ProcessInstanceGone([int]$ProcessId, $ExpectedStartUtc, [int]$TimeoutSec) {
+  $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+  while ($true) {
+    if (Test-ProcessInstanceGone $ProcessId $ExpectedStartUtc) { return $true }
+    if ([DateTime]::UtcNow -ge $deadline) { return $false }
+    Start-Sleep -Milliseconds 100
+  }
+}
+
+function Invoke-TaskKillTree([int]$ProcessId) {
+  # The only place the real taskkill binary runs; tests replace this
+  # function with a double instead of executing the binary.
+  & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $ProcessId /T /F 2>&1 | Out-Null
+  return $LASTEXITCODE
+}
+
 function Stop-ManagedInstance {
-  $id = Get-ManagedPid
-  if (-not $id) {
+  # Returns $true only when the tracked instance is confirmed gone (or none
+  # was tracked). While it stays alive the process state files are kept and
+  # no stop is claimed, so supervision never forgets a live process.
+  # Identity is resolved from the record first: a missing state file means
+  # nothing is tracked, an unreadable one is doubt (state kept), and only a
+  # proven 'same' instance (also validated by Get-ManagedPid) may be killed.
+  if (-not (Test-Path -LiteralPath $stateFile)) {
     Remove-Item $pidFile,$stateFile -Force -ErrorAction SilentlyContinue
-    return
+    return $true
   }
-  $proc = Get-ProcessInfo $id
-  if ($proc) {
-    $record = Read-JsonFile $stateFile
-    if ($record -and [string]$record.kind -eq 'custom' -and $script:SupervisesBrowserWrapper) {
-      try {
-        & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $id /T /F 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-      } catch { try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch { } }
-    } else {
-      try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch { }
-    }
-    Start-Sleep -Milliseconds 800
-    Write-Log "stopped dsh web (pid $id)"
-  } else {
+  $record = Read-JsonFile $stateFile
+  if (-not $record -or -not $record.pid) {
+    Write-Log "stop unconfirmed method=none attempt=record-unreadable timeoutSec=0; process state kept"
+    return $false
+  }
+  $id = [int]$record.pid
+  $expectedStart = Get-RecordStartUtc $record
+  $identity = Get-TrackedInstanceIdentity $id $expectedStart
+  if ($identity -eq 'unknown') {
+    Write-Log "stop unconfirmed pid=$id method=none attempt=identity-unknown timeoutSec=0; process state kept"
+    return $false
+  }
+  if ($identity -eq 'gone') {
+    # The tracked instance is already gone (or its PID was reused): never
+    # issue a kill against a process that may not be ours.
     Write-Log "managed pid $id not running (already exited)"
+    Remove-Item $pidFile,$stateFile -Force -ErrorAction SilentlyContinue
+    return $true
   }
+  if ((Get-ManagedPid) -ne $id) {
+    Write-Log "stop unconfirmed pid=$id method=none attempt=managed-validation-failed timeoutSec=0; process state kept"
+    return $false
+  }
+  $method = 'stop-process'
+  $attempt = 'attempted'
+  if ($record -and [string]$record.kind -eq 'custom' -and $script:SupervisesBrowserWrapper) {
+    $method = 'taskkill-tree'
+    try {
+      $taskkillExit = Invoke-TaskKillTree $id
+      $attempt = "taskkill-exit=$taskkillExit"
+      if ($taskkillExit -ne 0) {
+        if ((Get-TrackedInstanceIdentity $id $expectedStart) -eq 'same' -and (Get-ManagedPid) -eq $id) {
+          Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+          $attempt += ';stop-process-fallback'
+        } else {
+          $attempt += ';stop-process-fallback-refused'
+        }
+      }
+    } catch {
+      $attempt = "taskkill-error=$($_.Exception.GetType().Name)"
+      if ((Get-TrackedInstanceIdentity $id $expectedStart) -eq 'same' -and (Get-ManagedPid) -eq $id) {
+        $attempt += ';stop-process-fallback'
+        try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+        catch { $attempt += ";stop-process-error=$($_.Exception.GetType().Name)" }
+      } else {
+        $attempt += ';stop-process-fallback-refused'
+      }
+    }
+  } else {
+    try { Stop-Process -Id $id -Force -ErrorAction Stop; $attempt = 'ok' }
+    catch { $attempt = "stop-process-error=$($_.Exception.GetType().Name)" }
+  }
+  $timeoutSec = if ($script:StopConfirmTimeoutSec) { [int]$script:StopConfirmTimeoutSec } else { 5 }
+  if (-not (Wait-ProcessInstanceGone $id $expectedStart $timeoutSec)) {
+    Write-Log "stop unconfirmed pid=$id method=$method attempt=$attempt timeoutSec=$timeoutSec; process state kept"
+    return $false
+  }
+  Write-Log "stopped dsh web (pid $id method=$method attempt=$attempt)"
   Remove-Item $pidFile,$stateFile -Force -ErrorAction SilentlyContinue
+  return $true
 }
 
 # Find the PID currently bound to a TCP port, so the supervisor can "adopt"
@@ -276,9 +380,72 @@ function Find-PortOwner([int]$port) {
 
 function Get-ListenerSnapshot([int]$TargetPort) {
   try {
-    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $TargetPort })
-    return @{ owners = @($listeners | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique) }
+    $connections = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $TargetPort })
+    $listeners = @()
+    foreach ($connection in $connections) {
+      # An entry without a local address cannot prove loopback ownership;
+      # the whole inventory is then unknown rather than guessed.
+      $address = [string]$connection.LocalAddress
+      if (-not $address) { return $null }
+      $listeners += @{ owner = [int]$connection.OwningProcess; address = $address; port = [int]$connection.LocalPort }
+    }
+    return @{
+      owners = @($listeners | ForEach-Object { [int]$_.owner } | Sort-Object -Unique)
+      listeners = $listeners
+    }
   } catch { return $null }
+}
+
+function Test-LoopbackAddress([string]$Address) {
+  # The health probe dials IPv4 loopback (127.0.0.1). Only an IPv4 loopback
+  # bind or the IPv4 wildcard proves ownership of that probe path; ::1 and
+  # the ambiguous :: wildcard do not.
+  return ($Address -in @('127.0.0.1', '0.0.0.0'))
+}
+
+function Test-ProbeDisputeAddress([string]$Address) {
+  # Addresses that can dispute the IPv4 loopback probe, including a
+  # third-party :: wildcard whose IPv4 coverage cannot be proven either way.
+  return ($Address -in @('127.0.0.1', '0.0.0.0', '::'))
+}
+
+function Get-LoopbackPortState($Snapshot, [int]$ProcessId) {
+  $listeners = @()
+  if ($Snapshot -and $Snapshot.listeners) { $listeners = @($Snapshot.listeners) }
+  $owners = @($listeners | ForEach-Object { [int]$_.owner } | Sort-Object -Unique)
+  $managedPresent = @($listeners | Where-Object { [int]$_.owner -eq $ProcessId }).Count -gt 0
+  $managedLoopback = @($listeners | Where-Object {
+    [int]$_.owner -eq $ProcessId -and (Test-LoopbackAddress ([string]$_.address))
+  }).Count -gt 0
+  $extraLoopbackOwners = @($listeners | Where-Object {
+    [int]$_.owner -ne $ProcessId -and (Test-ProbeDisputeAddress ([string]$_.address))
+  } | ForEach-Object { [int]$_.owner } | Sort-Object -Unique)
+  # Diagnostics carry PIDs and the port only, never local addresses.
+  $listenersText = (@($listeners | ForEach-Object { "$($_.owner):$($_.port)" }) | Sort-Object -Unique) -join ','
+  return @{
+    owners = $owners
+    listeners = $listeners
+    listenersText = $listenersText
+    managedPresent = $managedPresent
+    managedLoopback = $managedLoopback
+    extraLoopbackOwners = $extraLoopbackOwners
+  }
+}
+
+function Format-LoopbackHealthDetail([string]$Result, $State, [string]$Http) {
+  $ownersText = 'none'
+  $listenersText = 'none'
+  $managedLoopback = $false
+  $loopbackExclusive = $false
+  if ($State) {
+    if ($State.owners.Count -gt 0) { $ownersText = ($State.owners -join ',') }
+    if ($State.listenersText) { $listenersText = $State.listenersText }
+    $managedLoopback = [bool]$State.managedLoopback
+    $loopbackExclusive = @($State.extraLoopbackOwners).Count -eq 0
+  }
+  $managedText = $managedLoopback.ToString().ToLowerInvariant()
+  $exclusiveText = $loopbackExclusive.ToString().ToLowerInvariant()
+  return "result=$Result owners=$ownersText listeners=$listenersText managedLoopback=$managedText loopbackExclusive=$exclusiveText http=$Http"
 }
 
 function Test-ListenerAbsent([int]$TargetPort) {
@@ -337,6 +504,8 @@ function Get-SupervisorProcess {
 }
 
 function Test-DshBrowserHealth {
+  # Returns a category, never a secret: ok, timeout, http-<status>,
+  # body-invalid or error. Diagnostics record the category only.
   $response = $null
   try {
     $request = [Net.HttpWebRequest]::Create(("http://127.0.0.1:{0}/__dsh_health" -f $Port))
@@ -346,23 +515,72 @@ function Test-DshBrowserHealth {
     $request.AllowAutoRedirect = $false
     $request.Proxy = $null
     $response = $request.GetResponse()
-    if ([int]$response.StatusCode -ne 200) { return $false }
+    if ([int]$response.StatusCode -ne 200) { return "http-$([int]$response.StatusCode)" }
     $stream = $response.GetResponseStream()
-    return ($stream.ReadByte() -eq 111 -and $stream.ReadByte() -eq 107 -and $stream.ReadByte() -eq -1)
-  } catch { return $false }
+    $bodyOk = ($stream.ReadByte() -eq 111 -and $stream.ReadByte() -eq 107 -and $stream.ReadByte() -eq -1)
+    if (-not $bodyOk) { return 'body-invalid' }
+    return 'ok'
+  } catch {
+    $exception = $_.Exception
+    while ($exception) {
+      if ($exception -is [Net.WebException]) {
+        if ($exception.Status -eq [Net.WebExceptionStatus]::Timeout) { return 'timeout' }
+        if ($exception.Response -is [Net.HttpWebResponse]) {
+          $response = $exception.Response
+          return "http-$([int]$response.StatusCode)"
+        }
+      }
+      $exception = $exception.InnerException
+    }
+    return 'error'
+  }
   finally { if ($response) { $response.Close() } }
 }
 
 function Get-OwnedBrowserHealth([int]$ProcessId) {
+  # Loopback ownership is proven before and after the HTTP check. Extra
+  # owners bound only to specific non-loopback addresses (for example a LAN
+  # test listener sharing the port number) yield 'ready-collision': the
+  # tracked DSH provably serves loopback, so it must not be killed for a
+  # collision it does not own. Only the strict single-owner outcome is
+  # 'ready', which remains the sole state eligible for profile checkpoints.
+  # A dispute on the probe address itself is 'unknown' without probing: the
+  # HTTP answer cannot be attributed to the tracked process. A tracked
+  # process confirmed absent from the port is 'not-ready' instead.
+  $script:LastHealthDetail = Format-LoopbackHealthDetail 'not-ready' $null 'skipped'
   if (-not $script:SupervisesBrowserWrapper -or $ProcessId -le 0) { return 'not-ready' }
-  $listeners = Get-ListenerSnapshot $Port
-  if (-not $listeners) { return 'unknown' }
-  if ($listeners.owners.Count -ne 1 -or $listeners.owners[0] -ne $ProcessId) { return 'not-ready' }
-  if (-not (Test-DshBrowserHealth)) { return 'not-ready' }
-  $listeners = Get-ListenerSnapshot $Port
-  if (-not $listeners) { return 'unknown' }
-  if ($listeners.owners.Count -ne 1 -or $listeners.owners[0] -ne $ProcessId -or (Get-ManagedPid) -ne $ProcessId) { return 'unknown' }
-  return 'ready'
+  $snapshot = Get-ListenerSnapshot $Port
+  if (-not $snapshot) {
+    $script:LastHealthDetail = Format-LoopbackHealthDetail 'unknown' $null 'skipped'
+    return 'unknown'
+  }
+  $state = Get-LoopbackPortState $snapshot $ProcessId
+  if (-not $state.managedPresent) {
+    $script:LastHealthDetail = Format-LoopbackHealthDetail 'not-ready' $state 'skipped'
+    return 'not-ready'
+  }
+  if (-not $state.managedLoopback -or $state.extraLoopbackOwners.Count -gt 0) {
+    $script:LastHealthDetail = Format-LoopbackHealthDetail 'unknown' $state 'skipped'
+    return 'unknown'
+  }
+  $http = Test-DshBrowserHealth
+  if ($http -ne 'ok') {
+    $script:LastHealthDetail = Format-LoopbackHealthDetail 'not-ready' $state $http
+    return 'not-ready'
+  }
+  $snapshot = Get-ListenerSnapshot $Port
+  if (-not $snapshot) {
+    $script:LastHealthDetail = Format-LoopbackHealthDetail 'unknown' $state 'ok'
+    return 'unknown'
+  }
+  $stateAfter = Get-LoopbackPortState $snapshot $ProcessId
+  if (-not $stateAfter.managedLoopback -or $stateAfter.extraLoopbackOwners.Count -gt 0 -or (Get-ManagedPid) -ne $ProcessId) {
+    $script:LastHealthDetail = Format-LoopbackHealthDetail 'unknown' $stateAfter 'ok'
+    return 'unknown'
+  }
+  $result = if ($state.owners.Count -eq 1 -and $stateAfter.owners.Count -eq 1) { 'ready' } else { 'ready-collision' }
+  $script:LastHealthDetail = Format-LoopbackHealthDetail $result $stateAfter 'ok'
+  return $result
 }
 
 function Test-CheckpointCaller([int]$WrapperPid) {
@@ -396,8 +614,9 @@ if ($Status) {
   [ordered]@{ paused=[bool](Test-Paused); supervisorRunning=$supervisorRunning;
     dshRunning=[bool]$managed; dshPid=$managed; port=$Port; installDir=$PSScriptRoot;
     stateDir=$script:StateDir; logDir=$LogDir;
-    healthOk=if ($webHealth -eq 'ready') { $true } elseif ($webHealth -eq 'not-ready') { $false } else { $null };
+    healthOk=if ($webHealth -eq 'ready' -or $webHealth -eq 'ready-collision') { $true } elseif ($webHealth -eq 'not-ready') { $false } else { $null };
     webHealth=$webHealth
+    healthDetail=if ($ProbeHealth) { $script:LastHealthDetail } else { $null }
     profileRecovery=if ($profilePaths) { Get-ProfileRecoveryStatus $profilePaths } else { $null }
   } | ConvertTo-Json -Depth 5 -Compress
   exit 0
@@ -414,7 +633,11 @@ if ($Pause) {
 }
 if ($Stop) {
   Set-Paused 'user-stop'
-  Stop-ManagedInstance
+  if (-not (Stop-ManagedInstance)) {
+    Write-Log 'stop requested; DSH is still running and its process state was kept. Automatic restart remains paused.'
+    [Console]::Error.WriteLine('Could not confirm that DSH stopped. Its process state was kept; automatic restart remains paused.')
+    exit 5
+  }
   Write-Log 'stop requested; DSH stopped and restart paused.'
   Write-Output 'Stopped DSH and paused automatic restart.'
   exit 0
@@ -439,7 +662,10 @@ if ($Restart) {
       exit 4
     }
   }
-  Stop-ManagedInstance
+  if (-not (Stop-ManagedInstance)) {
+    [Console]::Error.WriteLine('Could not confirm that DSH stopped; it was left running and its process state was kept.')
+    exit 5
+  }
   Write-Output 'Restart requested.'
   exit 0
 }
@@ -653,6 +879,7 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
   $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(3)
   $healthFailures = 0
   $pendingFingerprint = $null
+  $lastCollisionDetail = ''
   $script:ChildWasReady = $false
   while ($proc) {
     if (Test-Paused) { return 'paused' }
@@ -663,6 +890,7 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
         if (-not $script:ChildWasReady) { Write-Log "verified browser readiness for pid $($proc.Id)" }
         $script:ChildWasReady = $true
         $healthFailures = 0
+        $lastCollisionDetail = ''
         if ($BootHash) {
           $checkpoint = Save-ProfileCheckpoint $profilePaths $BootHash 'verified-boot'
           if ($checkpoint -ne 'writer-busy') {
@@ -670,12 +898,25 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
             $BootHash = ''
           }
         }
+      } elseif ($health -eq 'ready-collision') {
+        # Loopback ownership and HTTP were proven before and after, but a
+        # non-loopback owner shares the port number. The tracked DSH is
+        # alive: never count a collision as a crash and never checkpoint
+        # without strict single ownership.
+        $healthFailures = 0
+        if (-not $script:ChildWasReady) {
+          Write-Log "verified browser readiness for pid $($proc.Id) despite non-loopback port collision: $script:LastHealthDetail"
+        } elseif ($script:LastHealthDetail -ne $lastCollisionDetail) {
+          Write-Log "browser port collision persists for pid $($proc.Id): $script:LastHealthDetail"
+        }
+        $lastCollisionDetail = $script:LastHealthDetail
+        $script:ChildWasReady = $true
       } elseif ($health -eq 'unknown') {
         # An unavailable process/port inventory is not evidence of a crash.
         $healthFailures = 0
       } elseif ([DateTime]::UtcNow -ge $startupGraceUntil) {
         $healthFailures++
-        Write-Log "browser health check failed ($healthFailures/3)"
+        Write-Log "browser health check failed ($healthFailures/3): $script:LastHealthDetail"
         if ($healthFailures -ge 3) { return 'unhealthy' }
       }
       $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(10)
@@ -733,7 +974,11 @@ try {
         }
       } elseif ($owner) {
         $portCollision = $true
-        Write-Log "port $Port belongs to unrelated pid $owner; refusing to adopt or kill it."
+        $snapshot = Get-ListenerSnapshot $Port
+        $listenerText = if ($snapshot -and $snapshot.listeners.Count -gt 0) {
+          (@($snapshot.listeners | ForEach-Object { "$($_.owner):$($_.port)" }) | Sort-Object -Unique) -join ','
+        } else { 'unknown' }
+        Write-Log "port $Port belongs to unrelated pid $owner; refusing to adopt or kill it. listeners=$listenerText"
       }
     }
 
@@ -772,17 +1017,26 @@ try {
       Write-Log 'automatic restart paused; current DSH left running.'
       break
     }
+    $keepState = $false
     if ($reason -eq 'updated') {
       Write-Log 'stable DSH package update confirmed; restarting tracked DSH.'
       $tracked = Get-ManagedPid
       if ($tracked -eq $existing.Id) {
+        $trackedStart = Get-RecordStartUtc (Read-JsonFile $stateFile)
         try { Stop-Process -Id $tracked -Force -ErrorAction Stop } catch { Write-Log "update restart stop failed: $($_.Exception.Message)" }
+        if (-not (Wait-ProcessInstanceGone $tracked $trackedStart 5)) {
+          $keepState = $true
+          Write-Log "update restart stop unconfirmed pid=$tracked; keeping process state for re-verification."
+        }
       }
     } elseif ($reason -eq 'unhealthy') {
       Write-Log "tracked browser launcher pid $($existing.Id) failed three health checks; restarting its process tree."
-      Stop-ManagedInstance
+      if (-not (Stop-ManagedInstance)) {
+        $keepState = $true
+        Write-Log "restart stop unconfirmed for pid $($existing.Id); keeping process state for re-verification."
+      }
     } else { Write-Log "tracked process $($existing.Id) exited." }
-    Remove-Item $pidFile,$stateFile -Force -ErrorAction SilentlyContinue
+    if (-not $keepState) { Remove-Item $pidFile,$stateFile -Force -ErrorAction SilentlyContinue }
     if (-not (Test-Paused)) {
       if ($script:ChildWasReady) { $bootFailures = 0 }
       else { $bootFailures = [Math]::Min($bootFailures + 1, 6) }

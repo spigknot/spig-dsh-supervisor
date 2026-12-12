@@ -276,8 +276,8 @@ function createSupervisorClient(require) {
             // only the supervised bridge requires the versioned handoff.
             const url = new URL(window.location.href);
             if (url.port !== "3080") {
-              const status = await connection.rpc.call("/api", "spig-supervisor.status", {});
-              if (status?.ok && status.value?.supervisor?.managed === false) {
+              const status = await connection.rpc.call("/api", "spig-supervisor.querySupervisor", {});
+              if (status?.ok && status.value?.managed === false) {
                 onDone({ unmanaged: true });
                 return { started: true, mode: "unmanaged" };
               }

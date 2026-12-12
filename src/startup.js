@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync, rmSync, readdirSync, rmdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -33,19 +33,45 @@ async function locateInTree(targetPid) {
     const { stdout } = await execFileAsync(
       powershellExe(),
       ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-        "$p=(Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $PID)).ParentProcessId; $chain=@(); for($i=0;$i -lt 24 -and $p -gt 0;$i++){ $chain+=$p; $p=(Get-CimInstance Win32_Process -Filter ('ProcessId = '+$p) -ErrorAction SilentlyContinue).ParentProcessId }; $chain -join ','"],
+        "$p=(Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $PID)).ParentProcessId; $chain=@(); for($i=0;$i -lt 24 -and $p -gt 0;$i++){ $chain+=$p; $p=(Get-CimInstance Win32_Process -Filter ('ProcessId = '+$p) -ErrorAction SilentlyContinue).ParentProcessId }; ($chain -join ',') + ';' + [int]($p -eq 0)"],
       { windowsHide: true, timeout: 15000 },
     );
-    ancestry = String(stdout || "").trim().split(/[\s,;]+/).map(Number)
+    // The script appends ';1' when the walk reached the root (parent 0).
+    // A chain cut short by the depth cap or a failed lookup is incomplete
+    // evidence: it can prove `inside` (target seen) but never `outside`.
+    const [chainText, rootFlag] = String(stdout || "").trim().split(";");
+    ancestry = String(chainText || "").split(/[\s,;]+/).map(Number)
       .filter((n) => Number.isSafeInteger(n) && n > 0);
+    if (Number.isSafeInteger(targetPid) && targetPid > 0 && ancestry.includes(targetPid)) {
+      return { status: "inside", ancestry };
+    }
+    if (ancestry.length === 0 || String(rootFlag || "").trim() !== "1") {
+      return { status: "unknown", ancestry };
+    }
+    return { status: "outside", ancestry };
   } catch {
     return { status: "unknown", ancestry: [] };
   }
-  if (ancestry.length === 0) return { status: "unknown", ancestry };
-  if (Number.isSafeInteger(targetPid) && targetPid > 0 && ancestry.includes(targetPid)) {
-    return { status: "inside", ancestry };
-  }
-  return { status: "outside", ancestry };
+}
+
+/**
+ * Reduce a supervisor descriptor to a PROVEN tree position, or null.
+ *
+ * Only an explicit `ancestry` status counts as proof, and only when the
+ * `inManagedTree` boolean agrees with it and the tracked `dshPid` is a
+ * valid process id (the launcher already validated that PID against its
+ * creation time, which is what bounds PID-reuse risk here). `unknown`,
+ * missing, or contradictory fields are ambiguous/incomplete and return
+ * null: an unproven position is never evidence that firing a tree-killer
+ * from here is safe. There is deliberately no boolean-only fallback.
+ */
+function provenAncestry(supervisor) {
+  if (!supervisor || typeof supervisor !== "object") return null;
+  const pid = Number(supervisor.dshPid);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (supervisor.ancestry === "inside" && supervisor.inManagedTree === true) return "inside";
+  if (supervisor.ancestry === "outside" && supervisor.inManagedTree === false) return "outside";
+  return null;
 }
 
 /** Append-only trail of restart attempts; the client reports, this proves. */
@@ -64,27 +90,6 @@ function logAttempt(dir, line) {
 /** Stamp file of the last accepted supervised restart (run/last-restart.json). */
 function lastRestartPath(dir) {
   return join(dir, "run", "last-restart.json");
-}
-
-function readLastRestartMs(dir) {
-  try {
-    const raw = readFileSync(lastRestartPath(dir), "utf8").replace(/^\uFEFF/u, "");
-    const at = Date.parse(JSON.parse(raw)?.at);
-    return Number.isFinite(at) ? at : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeLastRestartMs(dir, nowMs) {
-  try {
-    const runDir = join(dir, "run");
-    mkdirSync(runDir, { recursive: true });
-    writeFileSync(lastRestartPath(dir), JSON.stringify({ at: new Date(nowMs).toISOString() }) + "\n", "utf8");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export const DEFAULT_BUNDLE_AUTOSTART_ROOT = fileURLToPath(
@@ -197,8 +202,19 @@ function readJsonSafe(filePath) {
 
 async function checkHealth(url, timeoutMs = 1500) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    return { ok: res.ok, status: res.status };
+    const res = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
+    // Match the launcher's byte contract without buffering an arbitrary response.
+    const { status } = res;
+    let length = 0;
+    if (res.body) {
+      for await (const chunk of res.body) {
+        if (status !== 200 || length + chunk.length > 2) return { ok: false, status };
+        for (const byte of chunk) {
+          if (byte !== "ok".charCodeAt(length++)) return { ok: false, status };
+        }
+      }
+    }
+    return { ok: status === 200 && length === 2, status };
   } catch {
     return { ok: false, status: null };
   }
@@ -276,7 +292,7 @@ export function createStartupController(options = {}) {
   async function getStatus() {
     const available = process.platform === "win32" && existsSync(join(bundleAutostartDir, "install-supervisor.ps1"));
     const [task, health] = await Promise.all([
-      queryScheduledTask(taskName),
+      queryTaskFn(taskName),
       checkHealth(healthUrl),
     ]);
     const activeStateDir = stateDir;
@@ -410,13 +426,63 @@ export function createStartupController(options = {}) {
    * wrapper (`inManagedTree`); otherwise we either fire `-Restart` from
    * outside the victim tree or refuse, never killing blindly.
    *
-   * Fire-and-forget by design: the HTTP response may never flush. The client
-   * polls `/__dsh_health` (down, then back up) instead of awaiting us.
+   * The RPC may disconnect before the reply is flushed. The client checks
+   * `/__dsh_restart_status` for a new ready generation, not just a live port.
    */
   const querySupervisorFn = typeof options._querySupervisor === "function" ? options._querySupervisor : querySupervisor;
   const queryTaskFn = typeof options._queryTask === "function" ? options._queryTask : queryScheduledTask;
   const startTaskFn = typeof options._startTask === "function" ? options._startTask : runScheduledTask;
   const exitFn = typeof options._exit === "function" ? options._exit : () => process.exit(0);
+  const spawnFn = typeof options._spawn === "function" ? options._spawn : spawn;
+  const spawnTimeoutMs = Number.isFinite(options._spawnTimeoutMs) && options._spawnTimeoutMs > 0 ? options._spawnTimeoutMs : 10000;
+  const reserveTimeoutMs = Number.isFinite(options._restartReserveTimeoutMs) && options._restartReserveTimeoutMs > 0 ? options._restartReserveTimeoutMs : 5000;
+  const lockStaleMs = Number.isFinite(options._restartLockStaleMs) && options._restartLockStaleMs > 0 ? options._restartLockStaleMs : 15000;
+
+  /**
+   * Resolve with the child PID only once the process REALLY spawned
+   * (`spawn` event); reject on `error` or after a bounded wait, so a failed
+   * launch is never reported as an accepted restart. An `error` arriving
+   * after a successful spawn is logged, not thrown (no listener-less
+   * EventEmitter crash, no retroactive failure).
+   */
+  function awaitSpawn(child) {
+    return new Promise((resolve, reject) => {
+      if (!child || typeof child.on !== "function") {
+        reject(new Error("spawn returned no child process"));
+        return;
+      }
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { child.kill?.(); } catch {}
+        reject(new Error(`timed out after ${spawnTimeoutMs}ms waiting for the process to spawn`));
+      }, spawnTimeoutMs);
+      child.on("error", (err) => {
+        if (settled) {
+          logAttempt(stateDir, `spawn-error-after-start: ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      });
+      if (typeof child.once === "function") {
+        child.once("spawn", () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const pid = Number(child.pid);
+          if (!Number.isSafeInteger(pid) || pid <= 0) {
+            reject(new Error("spawn event without a valid pid"));
+            return;
+          }
+          resolve(pid);
+        });
+      }
+    });
+  }
+
   const recoveryTimeoutMs = Number.isFinite(options._recoveryTimeoutMs) ? options._recoveryTimeoutMs : 6000;
   const recoveryPollMs = Number.isFinite(options._recoveryPollMs) ? options._recoveryPollMs : 500;
 
@@ -450,17 +516,177 @@ export function createStartupController(options = {}) {
     return { supervisor: latest, recovered: false };
   }
 
+  function restartCooldownError(ageMs) {
+    const ageSec = Math.max(0, Math.floor(ageMs / 1000));
+    return new Error(`A restart was already requested ${ageSec}s ago; wait for it to finish instead of stacking another one.`);
+  }
+
   function assertRestartCooldown() {
     // The stamp survives the suicide and applies across tabs and browsers.
-    const lastRestartMs = readLastRestartMs(stateDir);
+    // Read-only pre-check only; reserveRestartWindow() is authoritative.
+    let lastRestartMs;
+    try { lastRestartMs = parseStampMs(readFileSync(lastRestartPath(stateDir), 'utf8')); }
+    catch { return; }
     if (Number.isFinite(lastRestartMs)) {
       const ageMs = Date.now() - lastRestartMs;
       if (ageMs < RESTART_MIN_INTERVAL_MS) {
-        const ageSec = Math.max(0, Math.floor(ageMs / 1000));
-        const err = new Error(`A restart was already requested ${ageSec}s ago; wait for it to finish instead of stacking another one.`);
-        logAttempt(stateDir, `refused: restart-cooldown (${ageSec}s since last request)`);
-        throw err;
+        logAttempt(stateDir, `refused: restart-cooldown (${Math.max(0, Math.floor(ageMs / 1000))}s since last request)`);
+        throw restartCooldownError(ageMs);
       }
+    }
+  }
+
+  function reserveError(cause) {
+    return new Error(`could not reserve restart: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+
+  function parseStampMs(raw) {
+    try {
+      const at = Date.parse(JSON.parse(String(raw).replace(/^\uFEFF/u, ""))?.at);
+      return Number.isFinite(at) ? at : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Cross-process mutex: `run/last-restart.lock/` is a directory holding at
+   * most ONE owner entry file (`owner-<uuid>`). Acquire = create our entry
+   * exclusively, then recount: we hold the lock only if ours is the sole
+   * entry; on a lost race we unlink ONLY our own entry and retry (with
+   * jitter). Release and stale takeover likewise unlink only the exact
+   * entry observed (content re-checked before a stale unlink) and finish
+   * with a non-recursive rmdir — unexpected content is never deleted and
+   * nothing is removed recursively. The wait is bounded
+   * (reserveTimeoutMs): expiry throws, never proceeds unlocked; an entry
+   * untouched for lockStaleMs may be taken over so a crashed holder cannot
+   * block restarts forever.
+   */
+  const OWNER_ENTRY_RE = /^owner-[0-9a-f-]{36}$/;
+
+  async function acquireRestartLock(runDir) {
+    const lockDir = join(runDir, "last-restart.lock");
+    const entryName = `owner-${randomUUID()}`;
+    const entryPath = join(lockDir, entryName);
+    const deadline = Date.now() + reserveTimeoutMs;
+    try {
+      mkdirSync(lockDir, { recursive: true });
+    } catch (err) {
+      throw reserveError(err);
+    }
+    for (;;) {
+      let entries = [];
+      try {
+        entries = readdirSync(lockDir);
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw reserveError(err);
+        try { mkdirSync(lockDir, { recursive: true }); } catch {}
+      }
+      const ownerEntries = entries.filter((n) => OWNER_ENTRY_RE.test(n));
+      const foreign = entries.length - ownerEntries.length;
+      if (foreign === 0 && ownerEntries.length === 0) {
+        try {
+          writeFileSync(entryPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n", { encoding: "utf8", flag: "wx" });
+        } catch (err) {
+          if (err?.code !== "EEXIST") throw reserveError(err);
+        }
+        let after = [];
+        try { after = readdirSync(lockDir); } catch {}
+        if (after.length === 1 && after[0] === entryName) return { lockDir, entryPath };
+        try { unlinkSync(entryPath); } catch {} // lost race: remove only our own entry
+      } else if (foreign === 0 && ownerEntries.length > 0) {
+        const observedPath = join(lockDir, ownerEntries[0]);
+        try {
+          const st = statSync(observedPath);
+          if (st.isFile() && Date.now() - st.mtimeMs > lockStaleMs) {
+            const before = readFileSync(observedPath, "utf8");
+            const st2 = statSync(observedPath);
+            if (st2.isFile() && Date.now() - st2.mtimeMs > lockStaleMs &&
+                readFileSync(observedPath, "utf8") === before) {
+              unlinkSync(observedPath);
+            }
+          }
+        } catch {}
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`could not reserve restart: timed out after ${reserveTimeoutMs}ms waiting for the restart lock`);
+      }
+      await sleep(10 + Math.floor(Math.random() * 25));
+    }
+  }
+
+  async function withRestartLock(runDir, fn) {
+    try {
+      mkdirSync(runDir, { recursive: true });
+    } catch (err) {
+      throw reserveError(err);
+    }
+    const lock = await acquireRestartLock(runDir);
+    try {
+      return await fn();
+    } finally {
+      try { unlinkSync(lock.entryPath); } catch {}
+      try { rmdirSync(lock.lockDir); } catch {} // succeeds only when empty; never recursive
+    }
+  }
+
+  /**
+   * Atomically check the cooldown stamp and record this restart (SUP-06).
+   * The check-and-write runs under the lock; the stamp itself is replaced
+   * via the shared atomicWrite. Any IO failure throws `could not reserve
+   * restart` BEFORE dispatch — a restart is never launched on an
+   * unrecorded reservation. Returns the reservation token for release.
+   */
+  async function reserveRestartWindow() {
+    const runDir = join(stateDir, "run");
+    const stampPath = lastRestartPath(stateDir);
+    return withRestartLock(runDir, async () => {
+      let previousRaw = null;
+      try {
+        if (!statSync(stampPath).isFile()) throw new Error(`stamp path is not a file: ${stampPath}`);
+        previousRaw = readFileSync(stampPath, "utf8");
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw reserveError(err);
+      }
+      const nowMs = Date.now();
+      const prevMs = previousRaw === null ? null : parseStampMs(previousRaw);
+      if (previousRaw !== null && prevMs === null) {
+        throw reserveError(new Error('invalid last-restart.json timestamp'));
+      }
+      if (prevMs !== null && nowMs - prevMs < RESTART_MIN_INTERVAL_MS) {
+        throw restartCooldownError(nowMs - prevMs);
+      }
+      const payload = JSON.stringify({ at: new Date(nowMs).toISOString() }) + "\n";
+      try {
+        atomicWrite(stampPath, payload);
+      } catch (err) {
+        throw reserveError(err);
+      }
+      return { atMs: nowMs, previousRaw };
+    });
+  }
+
+  /** Best-effort restore of the pre-reservation stamp (spawn failed). */
+  async function releaseReservation(token) {
+    if (!token) return;
+    try {
+      await withRestartLock(join(stateDir, "run"), async () => {
+        const stampPath = lastRestartPath(stateDir);
+        let currentRaw = null;
+        try {
+          currentRaw = readFileSync(stampPath, "utf8");
+        } catch {
+          return;
+        }
+        if (parseStampMs(currentRaw) !== token.atMs) return;
+        if (token.previousRaw === null) {
+          rmSync(stampPath, { force: true });
+        } else {
+          atomicWrite(stampPath, token.previousRaw);
+        }
+      });
+    } catch (err) {
+      logAttempt(stateDir, `reservation release failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -472,7 +698,7 @@ export function createStartupController(options = {}) {
       throw new Error("autostart launcher script not found");
     }
     let supervisor = await querySupervisorFn();
-    logAttempt(stateDir, `request id=${attemptId ?? "legacy"} mode=${supervisor.managed ? "managed" : "unmanaged"} paused=${supervisor.paused} supervised=${supervisor.supervisorRunning} inTree=${supervisor.inManagedTree} dir=${supervisor.dir} pid=${supervisor.dshPid ?? "-"} reason=${supervisor.reason ?? "-"}`);
+    logAttempt(stateDir, `request id=${attemptId ?? "legacy"} mode=${supervisor.managed ? "managed" : "unmanaged"} paused=${supervisor.paused} supervised=${supervisor.supervisorRunning} ancestry=${supervisor.ancestry ?? "-"} inTree=${supervisor.inManagedTree} dir=${supervisor.dir} pid=${supervisor.dshPid ?? "-"} reason=${supervisor.reason ?? "-"}`);
     if (supervisor.paused) {
       const err = new Error("Automatic restart is paused. Resume it first (Spig Supervisor → Startup).");
       logAttempt(stateDir, `refused: ${err.message}`);
@@ -501,37 +727,55 @@ export function createStartupController(options = {}) {
         logAttempt(stateDir, `refused: ${err.message}`);
         throw err;
       }
-      // Another request can accept a restart while recovery is in flight.
-      assertRestartCooldown();
+      // No cooldown re-check here: reserveRestartWindow() below re-reads
+      // the stamp under the lock after recovery, which is authoritative.
     }
-    if (supervisor.inManagedTree && supervisor.supervisorRunning) {
-      writeLastRestartMs(stateDir, Date.now());
+    if (!supervisor.supervisorRunning) {
+      const err = new Error("Managed harness found, but no live supervisor to reboot it. Restart it from a terminal.");
+      logAttempt(stateDir, `refused: ${err.message}`);
+      throw err;
+    }
+    const proven = provenAncestry(supervisor);
+    if (!proven) {
+      const err = new Error(`Cannot prove this host's position in the managed DSH tree (ancestry=${supervisor.ancestry ?? "missing"}, inManagedTree=${supervisor.inManagedTree}); refusing to restart blindly.`);
+      logAttempt(stateDir, `refused: unproven ancestry (${supervisor.ancestry ?? "missing"})`);
+      throw err;
+    }
+    let reservation;
+    try {
+      reservation = await reserveRestartWindow();
+    } catch (err) {
+      logAttempt(stateDir, `refused: ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
+    if (proven === "inside") {
       logAttempt(stateDir, `suicide: exiting host so the supervisor reboots wrapper pid ${supervisor.dshPid}`);
       setTimeout(() => exitFn(), 500);
       return { mode: "supervisor", method: "suicide", supervisor, ...(recoveredSupervisor ? { recoveredSupervisor: true } : {}) };
     }
-    if (!supervisor.inManagedTree && supervisor.supervisorRunning) {
-      // Different instance than this host: we are OUTSIDE its tree, so a
-      // spawned `-Restart` cannot reap itself — the configuration that works
-      // from a terminal.
-      writeLastRestartMs(stateDir, Date.now());
-      const args = psFileArgs(supervisor.scriptPath, "-Restart");
-      args.splice(4, 0, "-WindowStyle", "Hidden");
-      if (supervisor.passStateDir) args.push("-StateDir", supervisor.stateDir);
-      const child = spawn(
+    // Different instance than this host: PROVEN outside its tree, so a
+    // spawned `-Restart` cannot reap itself — the configuration that works
+    // from a terminal.
+    const args = psFileArgs(supervisor.scriptPath, "-Restart");
+    args.splice(4, 0, "-WindowStyle", "Hidden");
+    if (supervisor.passStateDir) args.push("-StateDir", supervisor.stateDir);
+    let child;
+    let spawnPid;
+    try {
+      child = spawnFn(
         powershellExe(), args,
         { cwd: supervisor.dir, windowsHide: true, detached: true, stdio: "ignore" },
       );
-      child.on("error", (err) => {
-        logAttempt(stateDir, `spawn-error: ${err instanceof Error ? err.message : String(err)}`);
-      });
-      child.unref();
-      logAttempt(stateDir, `spawned -Restart via ${supervisor.dir} (child pid ${child.pid ?? "?"})`);
-      return { mode: "supervisor", method: "remote-restart", supervisor, spawnPid: child.pid ?? null, ...(recoveredSupervisor ? { recoveredSupervisor: true } : {}) };
+      spawnPid = await awaitSpawn(child);
+    } catch (cause) {
+      const err = new Error(`could not start the restart process: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      logAttempt(stateDir, `spawn-error: ${err.message}`);
+      await releaseReservation(reservation);
+      throw err;
     }
-    const err = new Error("Managed harness found, but no live supervisor to reboot it. Restart it from a terminal.");
-    logAttempt(stateDir, `refused: ${err.message}`);
-    throw err;
+    try { child.unref?.(); } catch {}
+    logAttempt(stateDir, `spawned -Restart via ${supervisor.dir} (child pid ${spawnPid ?? "?"})`);
+    return { mode: "supervisor", method: "remote-restart", supervisor, spawnPid, ...(recoveredSupervisor ? { recoveredSupervisor: true } : {}) };
   }
 
   return { getStatus, setEnabled, querySupervisor, requestRestart, syncRuntimeIfInstalled };

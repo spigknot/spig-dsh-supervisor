@@ -105,9 +105,24 @@ test('mount sync skips a clean state and repairs a staged runtime without touchi
 	for (const dir of ['run', 'logs']) assert.equal(readFileSync(join(stateDir, dir, 'marker'), 'utf8'), dir);
 });
 
+const noTask = async () => ({ installed: false, state: 'Not installed' });
+
+test('panel health requires HTTP 200 and exactly two bytes ok without redirects', async t => {
+	const ctl = startup.createStartupController({ stateDir: temp(t), _queryTask: noTask, healthUrl: 'http://health.invalid/' });
+	let response;
+	const probe = t.mock.method(globalThis, 'fetch', async () => response);
+	for (const [status, body, expected] of [[204, null, false], [200, 'wrong', false], [200, 'ok\n', false], [200, '\uFEFFok', false], [302, 'ok', false], [200, 'ok', true]]) {
+		response = new Response(body, { status });
+		const result = await ctl.getStatus();
+		assert.equal(result.healthOk, expected, `${status} ${JSON.stringify(body)}`);
+		assert.equal(result.healthStatus, status);
+	}
+	assert.ok(probe.mock.calls.every(({ arguments: [, options] }) => options.redirect === 'error'));
+});
+
 test('status exposes bundle availability before staging and reads selected staged records', async t => {
 	const { bundle, stateDir } = bundledFixture(t);
-	const ctl = startup.createStartupController({ bundleRoot: bundle, stateDir, taskName: 'DSH-Test-Not-Installed', healthUrl: 'http://127.0.0.1:0/' });
+	const ctl = startup.createStartupController({ bundleRoot: bundle, stateDir, _queryTask: noTask, healthUrl: 'http://127.0.0.1:0/' });
 	const empty = await ctl.getStatus();
 	assert.equal(empty.available, process.platform === 'win32');
 	assert.equal(empty.supervisor, null);
@@ -490,7 +505,7 @@ test('requestRestart publishes the staged proxy before the wrapper can reload it
 		stateDir,
 		_querySupervisor: async () => ({
 			supported: true, managed: true, paused: false, supervisorRunning: true,
-			inManagedTree: true, dshPid: 1, dir: 'fake', reason: null,
+			inManagedTree: true, ancestry: 'inside', dshPid: 1, dir: 'fake', reason: null,
 		}),
 		_exit: () => {},
 	});
@@ -510,7 +525,7 @@ test('requestRestart refuses suicide if the installed runtime cannot be staged',
 		stateDir,
 		_querySupervisor: async () => ({
 			supported: true, managed: true, paused: false, supervisorRunning: true,
-			inManagedTree: true, dshPid: 1, dir: stateDir,
+			inManagedTree: true, ancestry: 'inside', dshPid: 1, dir: stateDir,
 		}),
 		_exit: exit,
 	});
@@ -534,7 +549,7 @@ test('requestRestart refuses a remote restart if it cannot write the staged prox
 			stateDir,
 			_querySupervisor: async () => ({
 				supported: true, managed: true, paused: false, supervisorRunning: true,
-				inManagedTree: false, dshPid: 1, dir: stateDir,
+				inManagedTree: false, ancestry: 'outside', dshPid: 1, dir: stateDir,
 				scriptPath: join(runtimeDir, 'dsh-autostart', 'dsh-web-launcher.ps1'),
 			}),
 		});
@@ -557,7 +572,7 @@ test('requestRestart does not start the recovery task if staging fails', winOnly
 		stateDir,
 		_querySupervisor: async () => ({
 			supported: true, managed: true, paused: false, supervisorRunning: false,
-			inManagedTree: true, dshPid: 1, dir: stateDir,
+			inManagedTree: true, ancestry: 'inside', dshPid: 1, dir: stateDir,
 		}),
 		_queryTask: async () => ({ installed: true }),
 		_startTask: startTask,
@@ -578,7 +593,7 @@ test('requestRestart still checks the cooldown after awaiting recovery', async t
 		_recoveryPollMs: 1,
 		_querySupervisor: async () => ({
 			supported: true, managed: true, paused: false, supervisorRunning: taskStarted,
-			inManagedTree: true, dshPid: 1, dir: stateDir,
+			inManagedTree: true, ancestry: 'inside', dshPid: 1, dir: stateDir,
 		}),
 		_queryTask: async () => ({ installed: true }),
 		_startTask: async () => {
@@ -616,6 +631,7 @@ test('requestRestart auto-recovers a stopped supervisor via the scheduled task b
 				paused: false,
 				supervisorRunning: queries >= 2,
 				inManagedTree: true,
+				ancestry: 'inside',
 				dshPid: 12345,
 				dir,
 			};
@@ -642,7 +658,7 @@ test('requestRestart refuses when recovery cannot revive supervisor and never re
 		_queryTask: async () => ({ supported: true, installed: true, state: 'Ready' }),
 		_startTask: async () => { starts += 1; return { ok: true }; },
 		_querySupervisor: async () => ({
-			supported: true, managed: true, paused: false, supervisorRunning: false, inManagedTree: true, dshPid: 12345, dir,
+			supported: true, managed: true, paused: false, supervisorRunning: false, inManagedTree: true, ancestry: 'inside', dshPid: 12345, dir,
 		}),
 		_exit: () => { throw new Error('must not exit without live supervisor'); },
 	});
@@ -655,7 +671,7 @@ test('requestRestart refuses when recovery cannot revive supervisor and never re
 		_queryTask: async () => ({ supported: true, installed: true, state: 'Ready' }),
 		_startTask: async () => { pausedStarts += 1; return { ok: true }; },
 		_querySupervisor: async () => ({
-			supported: true, managed: true, paused: true, supervisorRunning: false, inManagedTree: true, dshPid: 12345, dir,
+			supported: true, managed: true, paused: true, supervisorRunning: false, inManagedTree: true, ancestry: 'inside', dshPid: 12345, dir,
 		}),
 	});
 	await assert.rejects(pausedCtl.requestRestart(), /paused/i);

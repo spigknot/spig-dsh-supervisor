@@ -273,13 +273,15 @@ export class LocalWeb {
       (this.bindAddress === '0.0.0.0' && isLocalLanPeer(peer));
   }
 
-  async credentials() {
+  async credentials(fresh = false) {
     if (!this.target) throw new Error('DSH indisponível');
-    if (!this.upstreamAuth || this.authUntil <= Date.now()) {
+    // A probe can join an ongoing login, never a completed cached login.
+    if (this.pendingLogin && this.pendingLogin === this.upstreamAuth) return this.pendingLogin;
+    if (fresh || !this.upstreamAuth || this.authUntil <= Date.now()) {
       this.authUntil = Date.now() + 5 * 60_000;
-      this.upstreamAuth = new Promise((resolve, reject) => {
+      const login = new Promise((resolve, reject) => {
         const url = new URL(this.target);
-        const req = http.get(url, { timeout: 5000 }, res => {
+        const req = http.get(url, { timeout: 5000, signal: AbortSignal.timeout(5000) }, res => {
           res.resume();
           const cookie = (res.headers['set-cookie'] || []).find(item => item.startsWith('dsh-auth-'));
           if (!cookie || ![302, 303].includes(res.statusCode)) return reject(new Error('Login local indisponível'));
@@ -287,7 +289,16 @@ export class LocalWeb {
         });
         req.on('timeout', () => req.destroy(new Error('Timeout')));
         req.on('error', reject);
-      }).catch(error => { this.upstreamAuth = null; throw error; });
+      }).then(auth => {
+        if (this.upstreamAuth !== login) throw new Error('DSH indisponível');
+        return auth;
+      }).catch(error => {
+        if (this.upstreamAuth === login) this.upstreamAuth = null;
+        throw error;
+      }).finally(() => {
+        if (this.pendingLogin === login) this.pendingLogin = null;
+      });
+      this.pendingLogin = this.upstreamAuth = login;
     }
     return this.upstreamAuth;
   }
@@ -330,7 +341,7 @@ export class LocalWeb {
     // reports whether the upstream login page answers; it leaks no content.
     if (req.method === 'GET' && req.url === '/__dsh_health') {
       try {
-        await this.credentials();
+        await this.credentials(true);
         if (!res.destroyed) res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'text/plain' }).end('ok');
       } catch {
         if (!res.destroyed) res.writeHead(503, { 'cache-control': 'no-store', 'content-type': 'text/plain' }).end('unavailable');
@@ -347,7 +358,7 @@ export class LocalWeb {
       return res.writeHead(403).end();
     }
     if (req.method === 'GET' && req.url === '/__dsh_restart_status') {
-      const ready = await this.credentials().then(() => true, () => false);
+      const ready = await this.credentials(true).then(() => true, () => false);
       if (!res.destroyed) res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/json' })
         .end(JSON.stringify({ protocol: PROTOCOL, revision: REVISION, generation: this.generation, ready }));
       return;

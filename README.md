@@ -14,8 +14,8 @@ other plugins change every day:
   `$DSH_HOME/plugins/spig-dsh-supervisor/autostart/runtime/`. The bundle is
   immutable; the staged copy is the only thing Windows ever executes.
 - **Restart control** — a red restart button in the sidebar footer (opt-in via
-  Settings) plus a **Restart now** action, both with confirmation and health
-  polling (`/__dsh_health` down, then back up).
+  Settings) plus a **Restart now** action. Both require confirmation, wait for
+  a new proxy generation, and verify the reloaded UI with a Supervisor RPC.
 - **Network modes** — `loopback` (default on fresh installs, 127.0.0.1 only)
   or `lan-tailscale` (LAN + Tailscale peers, still no login page).
 - **Web profile recovery** — keep two verified YAML revisions; repair a zero-filled

@@ -63,8 +63,8 @@ profile checkpoints and the last recovery receipt. See [PROFILE-RECOVERY.md](PRO
 
 - `querySupervisor()` asks the **staged** launcher (`-Status`, side-effect
   free) whether a managed tree exists, then classifies ancestry as
-  `inside` / `outside` / `unknown` via `processAncestry()`. An empty chain on
-  error is `unknown`, never proof of safety.
+  `inside` / `outside` / `unknown` via `locateInTree()`. A failed or incomplete
+  walk cannot prove that this Host is outside the target tree.
 - Managed + supervisor alive + provably inside → graceful suicide
   (`process.exit(0)` after 500 ms); the wrapper + supervisor reboot the tree
   (~60 s currently). A `-Restart` fired from **inside** the victim tree is reaped by its
@@ -74,12 +74,15 @@ profile checkpoints and the last recovery receipt. See [PROFILE-RECOVERY.md](PRO
   instead of stacking another suicide — stacking used to kill the recovering
   host mid-boot and strand the waiting tab on a white screen.
 - Managed + provably outside → detached `-Restart` with absolute
-  `powershell.exe`, `-StateDir`, and hidden window.
+  `powershell.exe`, `-StateDir`, and hidden window. Only a confirmed spawn
+  with a valid PID is accepted. That is not evidence of a completed restart.
 - Paused, no live supervisor, or unknown ancestry → refusal, never blind kill.
 - Unmanaged → `{ mode: 'unmanaged' }`; the client relabels the action as a
   page reload.
 
-Every attempt is appended to `S/run/restart-attempts.log`. The browser preflights the versioned proxy, waits for a new proxy generation, then loads a top-level document with a recovery watchdog. The watchdog stays visible until the shell contribution commits and a Supervisor RPC succeeds on that document. A bounded retry reopens the page, not the Host. See [Restart diagnostics](RESTART-DIAGNOSTICS.md) for rollout and acceptance.
+The Host reserves `S/run/last-restart.json` under a short-lived `S/run/last-restart.lock/` before dispatch. Lock contention is bounded. If persistence fails, no restart is dispatched. A failed spawn attempts to undo only its own reservation. If the Host dies before dispatch, the remaining cooldown is conservative.
+
+The Host logs attempts to `S/run/restart-attempts.log` when writable. The browser preflights the versioned proxy, waits for a new proxy generation, then loads a top-level document with a recovery watchdog. The watchdog stays visible until the shell contribution commits and a Supervisor RPC succeeds on that document. A bounded retry reopens the page, not the Host. See [Restart diagnostics](RESTART-DIAGNOSTICS.md) for rollout and acceptance.
 
 ## Authority & conflict
 
@@ -96,9 +99,13 @@ reporting — the diagnostic mode.
 
 `supervisor-client.js` registers `settings.section` (`id: spig-supervisor`,
 `order: 86`) and, only while `restartButton` is enabled, one
-`sidebar.footer.action` fork (`id: spig-supervisor-restart`, `order: -100`).
-The footer button and the Settings **Restart now** action share one restart
-runner: single in-flight operation, accessible confirm modal (focus on *No*,
-Escape cancels), tolerance for a lost RPC response (poll proves the restart),
-25 s down-window + 180 s up-window against same-origin `/__dsh_health`, and
-full cancellation on unmount (no late reload, no repeated mutating RPC).
+`sidebar.footer.action` fork (`id: spig-supervisor-restart`, `order: 10000`).
+Both buttons use one runner with a confirmation dialog. After a lost RPC
+response it waits for a new generation via `/__dsh_restart_status` without
+repeating the mutation, even if the button unmounts. A direct connection
+without this protocol uses `querySupervisor` to identify unmanaged mode.
+
+Both readiness endpoints perform a fresh upstream login or join one in progress;
+only ordinary traffic may rely on the five-minute credential cache. The panel
+and launcher require HTTP 200 and exactly the two bytes `ok`, without redirects.
+That proves local login availability, not recovery of a particular browser tab.

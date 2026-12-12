@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 
-function fixture(statuses) {
+function fixture(statuses, { direct = false, managed } = {}) {
   const events = [], phases = [], values = new Map(); let clock = 0;
   const storage = { getItem:k=>values.get(k)??null, setItem:(k,v)=>values.set(k,v), removeItem:k=>values.delete(k) };
   const window = { localStorage:storage, location:{origin:'http://taguai:3080',href:'http://taguai:3080/?view=chat#current',replace:url=>events.push(['navigate',url])} };
@@ -13,9 +13,26 @@ function fixture(statuses) {
   },setTimeout:()=>0, clearTimeout(){}});
   const read = name=>readFileSync(new URL(`../src/client/${name}.js`,import.meta.url),'utf8');
   vm.runInContext(read('restart-policy').replace(/^export /gm,'')+'\n'+read('supervisor-client')+'\nglobalThis.client = createSupervisorClient(()=>({}));',context);
-  const runner = context.client.createRestartRunner({connection:{rpc:{call:async()=>{events.push(['rpc']);throw new Error('connection closed');}}}, t:k=>k, onPhase:phase=>phases.push(phase), onError:e=>events.push(['error',e]), onDone(){}, isCancelled:()=>true, nowMs:()=>clock, wait:async ms=>{clock+=ms;}, surface:()=>({update(){},close(){}})});
+  if (direct) window.location.href = 'http://127.0.0.1:45678/';
+  const call = async (_route, method) => {
+    events.push(['rpc', method]);
+    if (method === 'spig-supervisor.querySupervisor') return { ok: true, value: { managed } };
+    throw new Error('connection closed');
+  };
+  const runner = context.client.createRestartRunner({connection:{rpc:{call}}, t:k=>k, onPhase:phase=>phases.push(phase), onError:e=>events.push(['error',e]), onDone(){}, isCancelled:()=>true, nowMs:()=>clock, wait:async ms=>{clock+=ms;}, surface:()=>({update(){},close(){}})});
   return {events,runner,values,phases};
 }
+test('direct hosts use the management query and never send restart without a bridge', async () => {
+  for (const managed of [false, true, undefined]) {
+    const { runner, events } = fixture([], { direct: true, managed });
+    const result = await runner.run();
+    assert.equal(result.started, managed === false);
+    assert.deepEqual(events.filter(([kind]) => kind === 'rpc'), [['rpc', 'spig-supervisor.querySupervisor']]);
+    if (managed === false) assert.equal(result.mode, 'unmanaged');
+    else assert.equal(result.reason, 'restartProtocolMissing');
+  }
+});
+
 const state = generation=>({protocol:1,generation,ready:true});
 const old = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const next = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

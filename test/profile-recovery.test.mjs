@@ -249,7 +249,7 @@ test('Status only proves readiness for the tracked wrapper serving direct 200 ok
 	const record = join(f.state, 'run', 'dsh-web.json');
 	writeFileSync(record, JSON.stringify({ pid: 8124, startTimeUtc: started, kind: 'custom' }));
 	let requests = 0;
-	const replies = [[200, 'ok'], [200, 'not ok'], [204, ''], [302, '', { location: '/wrong' }]];
+	const replies = [[200, 'ok'], [200, 'not ok'], [204, ''], [302, '', { location: '/wrong' }], [503, 'private reason']];
 	const server = createServer((req, res) => {
 		const [status, body, headers] = replies[requests++] ?? [200, 'ok'];
 		res.writeHead(status, headers);
@@ -266,9 +266,9 @@ test('Status only proves readiness for the tracked wrapper serving direct 200 ok
 		'$global:owner = 8124; $global:inventory = $true',
 		`$global:command = ${quote(`node.exe "${wrapper}" --no-open`)}`,
 		`function global:Get-CimInstance { return @{ Name='node.exe'; CreationDate=[datetime]'${started}'; CommandLine=$global:command } }`,
-		`function global:Get-NetTCPConnection { if (-not $global:inventory) { throw 'fake inventory failure' }; return @{ OwningProcess=$global:owner; LocalPort=${port} } }`,
+		`function global:Get-NetTCPConnection { if (-not $global:inventory) { throw 'fake inventory failure' }; return @{ OwningProcess=$global:owner; LocalAddress='127.0.0.1'; LocalPort=${port} } }`,
 		`$opts = @{ Status=$true; ProbeHealth=$true; Port=${port}; StateDir=${quote(f.state)}; DshHome=${quote(f.home)} }`,
-		`1..4 | ForEach-Object { & ${quote(launcher)} @opts }`,
+		`1..5 | ForEach-Object { & ${quote(launcher)} @opts }`,
 		`$global:owner = 8125; & ${quote(launcher)} @opts`,
 		`$global:inventory = $false; & ${quote(launcher)} @opts`,
 		`$global:owner = 8124; $global:inventory = $true`,
@@ -287,9 +287,11 @@ test('Status only proves readiness for the tracked wrapper serving direct 200 ok
 	const [code] = await once(child, 'close');
 	assert.equal(code, 0, stderr);
 	const statuses = stdout.trim().split(/\r?\n/).map(JSON.parse);
-	assert.deepEqual(statuses.map(status => status.webHealth), ['ready', 'not-ready', 'not-ready', 'not-ready', 'not-ready', 'unknown', 'not-ready']);
+	assert.deepEqual(statuses.map(status => status.webHealth), ['ready', 'not-ready', 'not-ready', 'not-ready', 'not-ready', 'not-ready', 'unknown', 'not-ready']);
+	assert.match(statuses[4].healthDetail, /http=http-503/);
+	assert.doesNotMatch(stdout, /private reason/);
 	assert.equal(statuses.at(-1).dshRunning, false, 'browser mode must not adopt a direct Node web process');
-	assert.equal(requests, 4);
+	assert.equal(requests, 5);
 });
 
 test('offline Status identifies the 52,110-byte NUL boot blocker without changing the profile', windows, t => {

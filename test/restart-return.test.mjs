@@ -13,6 +13,45 @@ async function listen(t, handler) {
   return server.address().port;
 }
 
+test('health and restart readiness recheck upstream even while ordinary credentials are cached', async t => {
+  let online = true, logins = 0;
+  const upstream = await listen(t, (_req, res) => {
+    logins++;
+    if (!online) return res.writeHead(503).end();
+    res.writeHead(302, { 'set-cookie': 'dsh-auth-test=fake; Path=/' }).end();
+  });
+  const proxy = new LocalWeb();
+  proxy.target = `http://127.0.0.1:${upstream}/login`;
+  proxy.address = '127.0.0.1';
+  const port = await listen(t, (req, res) => proxy.handle(req, res));
+  proxy.hosts.push(`127.0.0.1:${port}`);
+  const get = path => fetch(`http://127.0.0.1:${port}${path}`);
+  await proxy.credentials();
+  await proxy.credentials();
+  assert.equal(logins, 1);
+  online = false;
+  assert.equal((await get('/__dsh_health')).status, 503);
+  assert.equal((await (await get('/__dsh_restart_status')).json()).ready, false);
+  online = true;
+  assert.equal(await (await get('/__dsh_health')).text(), 'ok');
+  online = false;
+  assert.equal((await (await get('/__dsh_restart_status')).json()).ready, false);
+});
+
+test('concurrent probes share one in-flight login and discard it if the proxy closes', async t => {
+  let logins = 0;
+  const proxy = new LocalWeb();
+  const upstream = await listen(t, (_req, res) => {
+    logins++;
+    proxy.close();
+    res.writeHead(302, { 'set-cookie': 'dsh-auth-test=fake; Path=/' }).end();
+  });
+  proxy.target = `http://127.0.0.1:${upstream}/login`;
+  const results = await Promise.allSettled([proxy.credentials(true), proxy.credentials(true)]);
+  assert.equal(logins, 1);
+  assert.deepEqual(results.map(r => r.status), ['rejected', 'rejected']);
+});
+
 const attempt = '12345678-1234-4234-8234-1234567890ab';
 const app = '<!doctype html><html><head><script>window.startApp()</script></head><body><div id="root"></div></body></html>';
 

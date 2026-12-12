@@ -109,7 +109,11 @@ $form.Controls.Add($note)
 $script:actionButtons = @{}
 
 function Format-ReadinessAndRecovery($Data) {
-  $readiness = if ($Data.healthOk -eq $true) { 'ready' } elseif ($Data.healthOk -eq $false) { 'unavailable' } else { 'not checked' }
+  $readiness = if ($Data.webHealth -eq 'ready-collision') { 'local only (port conflict)' }
+    elseif ($Data.webHealth -eq 'unknown') { 'unknown' }
+    elseif ($Data.healthOk -eq $true) { 'ready' }
+    elseif ($Data.healthOk -eq $false) { 'unavailable' }
+    else { 'not checked' }
   $states = @('present', 'missing', 'empty', 'zero-filled', 'contains-nul', 'unreadable', 'too-large', 'unsafe-path')
   $patch = if ($Data.profileRecovery.patchState -in $states) { $Data.profileRecovery.patchState } else { 'unknown' }
   $checkpoint = if ($Data.profileRecovery.checkpoint) { 'available' } else { 'not available' }
