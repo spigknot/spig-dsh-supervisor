@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,7 +26,8 @@ const scriptsDir = join(bundleRoot, 'dsh-autostart');
 const winOnly = { skip: process.platform !== 'win32' };
 
 function temp(t) {
-	const dir = mkdtempSync(join(tmpdir(), 'spig-supervisor-'));
+	// Windows runners may expose TEMP through an 8.3 alias; PowerShell expands it.
+	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'spig-supervisor-')));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	return dir;
 }
@@ -458,12 +459,17 @@ test('S2: wrapper never promotes LAN implicitly and fails loudly on invalid conf
 
 test('S2: Remove acts only on owned resources, never on legacy task names', () => {
 	const installer = readFileSync(join(scriptsDir, 'install-supervisor.ps1'), 'ascii');
-	const removeBlock = installer.slice(installer.indexOf("if ($Action -eq 'Remove')"));
-	const block = removeBlock.slice(0, removeBlock.indexOf('\n}\n'));
-	assert.match(block, /Unregister-ScheduledTask -TaskName \$supervisorTaskName/);
-	assert.doesNotMatch(block, /\$taskName/);
-	assert.doesNotMatch(block, /iniciar-harness/);
-	assert.match(block, /shim-targets\.json/);
+	for (const eol of ['\n', '\r\n']) {
+		const source = installer.replace(/\r?\n/g, eol);
+		const removeBlock = source.slice(source.indexOf("if ($Action -eq 'Remove')"));
+		const end = removeBlock.search(/\r?\n}\r?\n/);
+		assert.ok(end > 0, 'Remove must end before the installation branch');
+		const block = removeBlock.slice(0, end);
+		assert.match(block, /Unregister-ScheduledTask -TaskName \$supervisorTaskName/);
+		assert.doesNotMatch(block, /\$taskName/);
+		assert.doesNotMatch(block, /iniciar-harness/);
+		assert.match(block, /shim-targets\.json/);
+	}
 });
 
 test('S2: shim carries no interpolated paths; targets are verified UTF-8 data', () => {
