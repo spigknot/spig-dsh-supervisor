@@ -12,7 +12,7 @@
  * source without a line is an orphan; a line pointing at a removed file is a
  * ghost; the same path declared twice is a duplicate. Git failure fails closed.
  *
- * Scope (documented in the map itself): src/, autostart/, ops/, scripts/,
+ * Scope (documented in the map itself): src/, autostart/, ops/, scripts/, installer/,
  * locale/, lib/index.js, .github/workflows/ and the root manifests/docs.
  * Deliberately out of scope: test/ (covered by file names in its own section),
  * docs/history/ and the generated lib/client.js.
@@ -39,7 +39,7 @@ const ROOT_FILES = new Set([
 	'RECOVERY.md',
 ]);
 
-const SCOPE_PREFIXES = [/^src\//u, /^autostart\//u, /^ops\//u, /^scripts\//u, /^locale\//u, /^\.github\/workflows\//u];
+const SCOPE_PREFIXES = [/^installer\//u, /^src\//u, /^autostart\//u, /^ops\//u, /^scripts\//u, /^locale\//u, /^\.github\/workflows\//u];
 
 /** Files that must be declared by exact path in the detail map. */
 export function inventoryScopeFiles(files) {

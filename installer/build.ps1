@@ -1,0 +1,49 @@
+# Build from a checked-out Supervisor; the plugin itself never runs this script.
+param([Parameter(Mandatory)][string]$OutputDir)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$dest = [IO.Path]::GetFullPath($OutputDir)
+$version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected setup version X.Y.Z' }
+$csc = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$common = @('/nologo','/codepage:65001','/platform:x64','/optimize+','/warnaserror+','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
+[void][IO.Directory]::CreateDirectory($dest)
+$work = Join-Path ([IO.Path]::GetTempPath()) ('spig-build-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($work)
+$exe = Join-Path $dest 'Spig-DSH-Setup.exe'
+Push-Location $root
+try {
+    foreach ($name in @('Bootstrap','Wizard')) {
+        $test = Join-Path $work ($name + 'Test.exe')
+        & $csc @common "/out:$test" "installer\$name.cs" "installer\tests\${name}Test.cs"
+        if ($LASTEXITCODE) { throw "Cannot compile $name test" }
+        & $test
+        if ($LASTEXITCODE) { throw "$name test failed" }
+    }
+    $pack = npm.cmd pack --ignore-scripts --json --pack-destination $work
+    if ($LASTEXITCODE) { throw 'npm pack failed' }
+    $pkg = ($pack -join "`n" | ConvertFrom-Json)[0]
+    $archive = Join-Path $work $pkg.filename
+    if ($pkg.name -ne 'spig-dsh-supervisor' -or ($pkg.files.path -match '^installer/') -or 'lib/client.js' -notin $pkg.files.path) { throw 'Incorrect plugin package' }
+    $info = Join-Path $work 'AssemblyInfo.cs'
+    @"
+using System.Reflection;
+[assembly: AssemblyTitle("Spig DSH Setup")]
+[assembly: AssemblyProduct("Spig DSH Setup")]
+[assembly: AssemblyVersion("$version.0")]
+[assembly: AssemblyFileVersion("$version.0")]
+[assembly: AssemblyInformationalVersion("$version")]
+"@ | Set-Content $info -Encoding ascii
+    $resources = @("/resource:$archive,spig-dsh-supervisor.tgz")
+    foreach ($file in @('main.mjs','setup.mjs','windows.mjs')) { $resources += "/resource:installer\$file,$file" }
+    & $csc @common /target:winexe "/out:$exe" @resources $info installer\Program.cs installer\Bootstrap.cs installer\Wizard.cs
+    if ($LASTEXITCODE) { throw 'Compilation failed' }
+    ((Get-FileHash $exe).Hash.ToLowerInvariant() + '  Spig-DSH-Setup.exe') | Set-Content "$exe.sha256" -Encoding ascii
+    & .\installer\tests\PackageTest.ps1 -OutputDir $dest
+    Write-Output "Setup $version : $exe"
+} finally {
+    Pop-Location
+    if ((Split-Path $work -Leaf) -match '^spig-build-[a-f0-9]{32}$' -and (Split-Path $work -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\')) {
+        [IO.Directory]::Delete($work, $true)
+    }
+}

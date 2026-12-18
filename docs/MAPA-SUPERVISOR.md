@@ -240,6 +240,28 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `test/restart-return.test.mjs` | Protocolo HTTP identifica proxy e instala watchdog antes dos scripts do app; sondagens refazem login com cache quente e compartilham login em voo, descartando-o no fechamento (SUP-02). |
 | `test/check-map-inventory.test.mjs` | Deriva do inventário em fixture temporária: fonte órfã, fantasma, basename ambíguo, prosa, duplicata, erro de git, sanitização de `GIT_CONFIG_COUNT`, linha curta — não toca o índice real. |
 | `test/code-map.test.mjs` | Contrato do gate de rotas: tabela/IDs/links/destinos, marcadores e espelho do bloco, `--sync` (BOM/CRLF/preservação), CLI, R1 teto do `AGENTS.md`, R2 `.ignore`, R3 texto grande/guias aninhados/busca efetiva, R4 padrão obsoleto. |
+| `test/installer.test.mjs` | Bootstrap Windows com runner simulado, perfil Web temporário, integridade, controles de segurança e staging real. |
+
+### 9.1. Instalador Windows separado do plugin
+
+<!-- inventario: coluna=1 -->
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `installer/README.md` | Desenho, contrato de distribuição, build e release. |
+| `installer/VERSION` | SemVer independente do pacote do plugin. |
+| `installer/version.mjs` | Compara alterações do instalador ao último tag `setup-v*`, exige nova versão no CI. |
+| `installer/build.ps1` | Testes C#, npm pack, compilação e checksum. |
+| `installer/Program.cs` | Entrada Windows e exclusão mútua da UI. |
+| `installer/Wizard.cs` | Assistente WinForms e aceite da exposição à rede. |
+| `installer/Bootstrap.cs` | Node, recursos incorporados, execução e abertura da URL. |
+| `installer/main.mjs` | Entrada do Node e isolamento dos processos externos. |
+| `installer/setup.mjs` | Sequência de instalação e verificação do perfil. |
+| `installer/windows.mjs` | Downloads fixados, CLI Desktop, staging, tarefa, saúde e atalho. |
+| `installer/tests/PackageTest.ps1` | Versão, hash, recursos e ponto de entrada do EXE. |
+| `installer/tests/BootstrapTest.cs` | Seleção do Node, hash e opções. |
+| `installer/tests/WizardTest.cs` | Exercício da UI com backend de teste. |
+| `.github/workflows/setup.yml` | Compilação Windows e testes sem publicação automática. |
 
 ## 10. Docs e raiz do repositório
 

@@ -27,13 +27,23 @@ Installing the plugin does **not** enable autostart. Disabling the plugin does
 **not** uninstall the logon task. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 and [docs/CUTOVER.md](docs/CUTOVER.md).
 
-## Install on a fresh PC
+## Windows x64 — instalação do zero
 
-1. In DSH open **Plugins → Add plugin** and install this directory.
-2. Open **Settings → Supervisor** and enable **Start DSH after Windows logon**.
-3. Keep `loopback` unless you are on a trusted network and explicitly want
-   `lan-tailscale` (the warning in Settings explains the exposure).
-4. Log off and back on: DSH comes up on `http://127.0.0.1:3080` with no console
+**[Baixar Spig DSH Setup](https://github.com/spigknot/spig-dsh-supervisor/releases/latest/download/Spig-DSH-Setup.exe)** · [SHA-256](https://github.com/spigknot/spig-dsh-supervisor/releases/latest/download/Spig-DSH-Setup.exe.sha256) · [Versões](https://github.com/spigknot/spig-dsh-supervisor/releases)
+
+1. Execute o assistente na conta do Windows que usará o DSH. Requer internet. O EXE do projeto não tem assinatura digital; confira o SHA-256 antes de executar.
+2. Mantenha **Somente este PC** ou aceite explicitamente **LAN + Tailscale**. Na segunda opção, dispositivos com acesso à porta 3080 poderão controlar o DSH sem senha. Não encaminhe essa porta para a internet. O instalador não instala o Tailscale nem abre o firewall.
+3. Marque o **Toolkit** se desejar. O assistente prepara o Node, o Desktop compatível, o plugin no perfil Web, o botão de reinício e a tarefa no **logon**. Ao concluir, use o atalho **DSH Web** ou `http://127.0.0.1:3080/`. Configure separadamente sua conta ou chave do provedor de IA.
+
+O Setup 1.0.0 é para uma **primeira instalação**, com Desktop `0.2.2-rc.5` (requisito do Toolkit opcional). Não substitui uma instalação incompatível, uma tarefa existente ou um plugin Spig previamente configurado. Para manutenção e limitações, consulte o [guia do instalador](installer/README.md).
+
+## Manual plugin installation — no Setup required
+
+1. Install [DeepSeek Harness Desktop](https://deepseek.com/download/) and [Node.js LTS](https://nodejs.org/) ≥ 22.15. Start `dsh web` and use the **Web** profile, not the separate Desktop profile.
+2. In the Web sidebar open **Plugins → Add plugin**. Paste `https://github.com/spigknot/spig-dsh-supervisor/archive/refs/heads/main.tar.gz` or use an absolute local checkout path. Install and enable the bundle.
+3. Open **Settings → Supervisor**. Keep `loopback` unless you are on a trusted network and explicitly want `lan-tailscale` (the warning in Settings explains the exposure).
+4. Enable **Start DSH after Windows logon**.
+5. Log off and back on: DSH comes up on `http://127.0.0.1:3080` with no console
    window and no login page.
 
 ## Development

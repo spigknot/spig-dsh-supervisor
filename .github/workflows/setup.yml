@@ -1,0 +1,21 @@
+name: Windows Setup
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require a new version for installer changes since the latest release
+        run: node installer/version.mjs
+      - name: Check staged runtime and installation contracts
+        run: node --test test/installer.test.mjs test/autostart-startup.test.mjs
+      - name: Build and verify the EXE without running the installer
+        shell: pwsh
+        run: ./installer/build.ps1 -OutputDir "$env:RUNNER_TEMP\setup"

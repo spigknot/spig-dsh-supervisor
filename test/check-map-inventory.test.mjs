@@ -11,6 +11,11 @@ import {
 	worktreeFilesFrom,
 } from '../scripts/check-map-inventory.mjs';
 
+test('inventory covers Windows setup sources and its test harness', () => {
+	const paths = ['installer/VERSION', 'installer/main.mjs', 'installer/tests/WizardTest.cs'];
+	assert.deepEqual(inventoryScopeFiles(paths), paths);
+});
+
 function fixture(t) {
 	const dir = mkdtempSync(join(tmpdir(), 'spig-supervisor-map-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
