@@ -25,7 +25,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -840,7 +840,17 @@ describe('code-map: R3 .ignore filho reabre (busca efetiva, falso verde)', () =>
     };
     const gitDir = pathDirs.find((dir) => gitNames.some((name) => hasFile(dir, name)));
     assert.ok(gitDir, 'git precisa estar no PATH para este teste');
-    const pathNoRg = pathDirs.filter((dir) => !rgNames.some((name) => hasFile(dir, name))).join(delimiter);
+    // Linux distributions commonly install git and rg together in /usr/bin.
+    // Keep git available even when the simulated missing-rg PATH excludes it.
+    const filtered = pathDirs.filter((dir) => !rgNames.some((name) => hasFile(dir, name)));
+    if (!isWin && !filtered.includes(gitDir)) {
+      const gitOnly = tempRepo('git-only');
+      symlinkSync(join(gitDir, 'git'), join(gitOnly, 'git'));
+      filtered.unshift(gitOnly);
+    }
+    const pathNoRg = filtered.join(delimiter);
+    assert.equal(spawnSync('git', ['--version'], { env: { ...process.env, PATH: pathNoRg } }).status, 0,
+      'the missing-rg fixture must still provide git');
     // Sanidade: o PATH filtrado realmente esconde o rg.
     const rgStillThere = pathNoRg.split(delimiter).some((dir) => rgNames.some((name) => hasFile(dir, name)));
     assert.equal(rgStillThere, false, 'o PATH filtrado ainda contém rg');
