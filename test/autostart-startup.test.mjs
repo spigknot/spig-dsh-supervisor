@@ -403,6 +403,23 @@ test('LocalWeb enforces loopback-only vs LAN+Tailscale peer policies', async () 
 	assert.equal(loopback.documentNavigation({ method: 'GET', headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' } }), false);
 });
 
+test('LocalWeb accepts an HTTPS origin only from the local Tailscale proxy', async () => {
+	const { LocalWeb } = await import('../autostart/local-web-proxy.mjs');
+	const web = new LocalWeb('0.0.0.0', ['localhost', 'pc.tail0.ts.net']);
+	web.address = '0.0.0.0';
+	web.setTailnetPeers(['100.64.0.42']);
+	const origin = (host, headers = {}, remoteAddress = '127.0.0.1') => web.origin({ headers: { host, ...headers }, socket: { remoteAddress } });
+	const https = { 'x-forwarded-proto': 'https' };
+	assert.equal(origin('pc.tail0.ts.net', https), 'https://pc.tail0.ts.net');
+	assert.equal(origin('pc.tail0.ts.net:8443', https), 'https://pc.tail0.ts.net:8443');
+	assert.equal(origin('evil.example', https), null);
+	assert.equal(origin('pc.tail0.ts.net', { ...https, 'tailscale-funnel-request': '?1' }), null);
+	// A remote peer cannot claim HTTPS: its header is ignored.
+	assert.equal(origin('pc.tail0.ts.net:3080', https, '100.64.0.42'), 'http://pc.tail0.ts.net:3080');
+	assert.equal(origin('pc.tail0.ts.net:3080', {}, '100.64.0.42'), 'http://pc.tail0.ts.net:3080');
+	assert.equal(origin('pc.tail0.ts.net', {}, '100.64.0.42'), null);
+});
+
 test('mount sync preserves pre-0b LAN+Tailscale upgrade without exposing fresh PC installs', winOnly, t => {
 	const pre0b = bundledFixture(t);
 	startup.syncAutostartRuntime({ sourceRoot: pre0b.bundle, runtimeDir: pre0b.runtimeDir });

@@ -18,6 +18,11 @@ other plugins change every day:
   a new proxy generation, and verify the reloaded UI with a Supervisor RPC.
 - **Network modes** — `loopback` (default on fresh installs, 127.0.0.1 only)
   or `lan-tailscale` (LAN + Tailscale peers, still no login page).
+- **HTTPS over Tailscale** — browsers only allow the microphone on HTTPS or
+  localhost. In `lan-tailscale` mode, run
+  `tailscale serve --bg --https=443 http://127.0.0.1:3080` and open
+  `https://<machine>.<tailnet>.ts.net/`. Every device your tailnet lets reach
+  this machine gets in without login; Tailscale Funnel requests are refused.
 - **Web profile recovery** — keep two verified YAML revisions; repair a zero-filled
   Web patch before boot, preserving the displaced file. Use the installed control
   panel or `autostart\dsh-autostart\setup.cmd -Status -ProbeHealth` if Web is down.

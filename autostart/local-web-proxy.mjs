@@ -258,9 +258,21 @@ export class LocalWeb {
     }
   }
 
+  // `tailscale serve --https` ends TLS on this machine and connects from
+  // loopback, always overwriting x-forwarded-proto. Browsers need HTTPS for the
+  // microphone. Funnel is public internet and this bridge has no login: refuse.
+  servedOverHttps(req) {
+    return isLoopback(req.socket.remoteAddress) && req.headers['x-forwarded-proto'] === 'https' &&
+      req.headers['tailscale-funnel-request'] === undefined;
+  }
+
   origin(req) {
     const host = String(req.headers.host || '').toLowerCase();
     const requestedAddress = addressFromHost(host);
+    // The HTTPS address has its own port, so only the name is compared.
+    if (this.servedOverHttps(req)) {
+      return this.address && this.hosts.includes(hostWithPort(requestedAddress)) ? 'https://' + host : null;
+    }
     const allowedHost = this.hosts.includes(host) || this.tailnetPeers.has(normalizeAddress(requestedAddress)) ||
       (this.bindAddress === '0.0.0.0' && isLocalLanPeer(requestedAddress));
     return this.allowedPeer(req.socket.remoteAddress) && this.address && allowedHost
