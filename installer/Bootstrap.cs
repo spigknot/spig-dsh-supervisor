@@ -12,8 +12,11 @@ internal static class Bootstrap {
     static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     static readonly string Programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
     static readonly string Root = Path.Combine(Local, "Spig", "DSH Setup");
-    internal static string Options(bool lan, bool toolkit) {
-        return (lan ? "lan" : "local") + (toolkit ? " toolkit" : " basic");
+    internal static string Home(string configured, string profile) {
+        return String.IsNullOrEmpty(configured) ? Path.Combine(profile,".dsh") : configured;
+    }
+    internal static string Options(bool toolkit) {
+        return toolkit ? "toolkit" : "basic";
     }
     internal static bool Supported(string text) {
         Version v;
@@ -67,7 +70,8 @@ internal static class Bootstrap {
             using (var output = new FileStream(Path.Combine(dir,name), FileMode.CreateNew, FileAccess.Write)) resource.CopyTo(output);
         }
     }
-    internal static void Run(bool lan, bool toolkit, Action<string> report) {
+    internal static void Run(bool toolkit, Action<string> report) {
+        string home = Home(Environment.GetEnvironmentVariable("DSH_HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         string error = null;
         int status;
         try {
@@ -77,8 +81,9 @@ internal static class Bootstrap {
             string dir = Path.Combine(Root, "packages", Guid.NewGuid().ToString("N"));
             Extract(dir);
             string shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DSH Web.url");
-            var info = StartInfo(node, "main.mjs " + Options(lan, toolkit), dir);
+            var info = StartInfo(node, "main.mjs " + Options(toolkit), dir);
             info.EnvironmentVariables["SPIG_SHORTCUT"] = shortcut;
+            info.EnvironmentVariables["DSH_HOME"] = home;
             using (var p = Process.Start(info)) {
                 string line;
                 while ((line = p.StandardOutput.ReadLine()) != null) {
@@ -91,6 +96,10 @@ internal static class Bootstrap {
         catch (WebException) { throw new Exception("Não foi possível baixar o Node.js em nodejs.org. Confira a internet e tente novamente."); }
         catch { throw new Exception("Falha ao preparar o instalador. Verifique a permissão de gravação e o espaço em disco."); }
         if (status != 0) throw new Exception(error ?? "A instalação foi interrompida. Verifique a versão do Node.js e tente novamente.");
+        report("Preparando a bandeja e a desinstalação do Windows…");
+        try {
+            if (!Integration.Install(Path.GetFullPath(home))) report("Desktop fora da instalação padrão por usuário. Use Parar na bandeja antes de desinstalar.");
+        } catch { throw new Exception("O DSH está pronto, mas não foi possível configurar a bandeja ou a desinstalação. Execute novamente o Setup."); }
         try { Process.Start(new ProcessStartInfo("http://127.0.0.1:3080/") { UseShellExecute = true }); }
         catch { throw new Exception("Instalação concluída. Abra manualmente http://127.0.0.1:3080/ no navegador."); }
     }

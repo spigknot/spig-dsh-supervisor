@@ -32,10 +32,12 @@ and [docs/CUTOVER.md](docs/CUTOVER.md).
 **[Baixar Spig DSH Setup](https://github.com/spigknot/spig-dsh-supervisor/releases/latest/download/Spig-DSH-Setup.exe)** · [SHA-256](https://github.com/spigknot/spig-dsh-supervisor/releases/latest/download/Spig-DSH-Setup.exe.sha256) · [Versões](https://github.com/spigknot/spig-dsh-supervisor/releases)
 
 1. Execute o assistente na conta do Windows que usará o DSH. Requer internet. O EXE do projeto não tem assinatura digital; confira o SHA-256 antes de executar.
-2. Mantenha **Somente este PC** ou aceite explicitamente **LAN + Tailscale**. Na segunda opção, dispositivos com acesso à porta 3080 poderão controlar o DSH sem senha. Não encaminhe essa porta para a internet. O instalador não instala o Tailscale nem abre o firewall.
+2. A partir do Setup **1.1.0**, o instalador sempre configura **LAN + Tailscale**. Qualquer dispositivo que alcançar a porta 3080 poderá controlar o DSH sem senha. Use somente redes confiáveis e não encaminhe essa porta para a internet. O instalador não instala o Tailscale nem abre o firewall. Para acesso exclusivamente local, use a instalação manual abaixo.
 3. Marque o **Toolkit** se desejar. O assistente prepara o Node, o Desktop compatível, o plugin no perfil Web, o botão de reinício e a tarefa no **logon**. Ao concluir, use o atalho **DSH Web** ou `http://127.0.0.1:3080/`. Configure separadamente sua conta ou chave do provedor de IA.
 
-O Setup 1.0.0 é para uma **primeira instalação**, com Desktop `0.2.2-rc.5` (requisito do Toolkit opcional). Não substitui uma instalação incompatível, uma tarefa existente ou um plugin Spig previamente configurado. Para manutenção e limitações, consulte o [guia do instalador](installer/README.md).
+**Reinstalação (Setup 1.1.1 ou superior):** se você desinstalou o Desktop, execute o Setup novamente na mesma conta do Windows. Ele reconhece a tarefa LAN + Tailscale da mesma instalação e reaproveita o perfil Web e os plugins instalados pelo Setup. Não apague `.dsh` nem exclua a tarefa manualmente. Desmarcar o Toolkit não remove uma instalação anterior. O Desktop compatível é `0.2.2-rc.5`; não fazemos downgrade nem substituímos instalações manuais. Veja [reinstalação e desinstalação](installer/README.md#reinstalação-e-desinstalação).
+
+**Bandeja e desinstalação (Setup 1.2.0):** clique com o botão direito no ícone do DSH junto ao relógio (se necessário, abra os ícones ocultos). Use **Parar** ou **Reiniciar** com o Web ativo e **Iniciar** quando parado. Para remover, escolha **Configurações do Windows → Aplicativos instalados → DeepSeek Harness → Desinstalar**. Na instalação padrão por usuário, confirme **Sim** para encerrar o DSH e prosseguir ou **Não** para cancelar. Salve o trabalho antes. Abrir diretamente o desinstalador do fabricante não aciona essa confirmação.
 
 ## Manual plugin installation — no Setup required
 

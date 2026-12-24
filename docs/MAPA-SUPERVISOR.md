@@ -252,12 +252,18 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `installer/VERSION` | SemVer independente do pacote do plugin. |
 | `installer/version.mjs` | Compara alterações do instalador ao último tag `setup-v*`, exige nova versão no CI. |
 | `installer/build.ps1` | Testes C#, npm pack, compilação e checksum. |
-| `installer/Program.cs` | Entrada Windows e exclusão mútua da UI. |
-| `installer/Wizard.cs` | Assistente WinForms e aceite da exposição à rede. |
+| `installer/Program.cs` | Entrada Windows e modos do assistente, bandeja e remoção. |
+| `installer/Integration.cs` | Registro por usuário, controle staged e chamada do desinstalador oficial. |
+| `installer/Tray.cs` | Ícone residente e ações conforme o estado do Web. |
+| `installer/Uninstall.cs` | Confirmação de saída, parada do Web e encerramento do Desktop. |
+| `installer/tests/IntegrationTest.cs` | Contrato do registro e interpretação do status. |
+| `installer/tests/TrayTest.cs` | Estados e comandos da bandeja sem ícone real. |
+| `installer/tests/UninstallTest.cs` | Remoção simulada, cancelamento e falhas de parada. |
+| `installer/Wizard.cs` | Assistente WinForms com Toolkit opcional e informação do acesso LAN + Tailscale sem senha. |
 | `installer/Bootstrap.cs` | Node, recursos incorporados, execução e abertura da URL. |
 | `installer/main.mjs` | Entrada do Node e isolamento dos processos externos. |
-| `installer/setup.mjs` | Sequência de instalação e verificação do perfil. |
-| `installer/windows.mjs` | Downloads fixados, CLI Desktop, staging, tarefa, saúde e atalho. |
+| `installer/setup.mjs` | Instalação e reparo: reconhece pacotes gerenciados do perfil Web, preserva preferências e valida o resultado. |
+| `installer/windows.mjs` | Downloads fixados, CLI Desktop, staging, identificação da tarefa e do dono da porta na reinstalação, saúde e atalho. |
 | `installer/tests/PackageTest.ps1` | Versão, hash, recursos e ponto de entrada do EXE. |
 | `installer/tests/BootstrapTest.cs` | Seleção do Node, hash e opções. |
 | `installer/tests/WizardTest.cs` | Exercício da UI com backend de teste. |

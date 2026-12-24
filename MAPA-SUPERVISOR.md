@@ -15,7 +15,7 @@ Manutenção: `node scripts/code-map.mjs --sync` antes de `--check`.
 
 | id | pedido/sinônimos | primeiro arquivo | prova/teste ou guia |
 |---|---|---|---|
-| setup-windows | instalação limpa, Spig DSH Setup, instalador EXE, versão e publicação | [setup.mjs](installer/setup.mjs) `run`, [windows.mjs](installer/windows.mjs) `windows` | [installer.test.mjs](test/installer.test.mjs), [manual](installer/README.md) |
+| setup-windows | instalação limpa, reinstalação, desinstalação, bandeja, tarefa já existe, Spig DSH Setup, instalador EXE, versão e publicação | [setup.mjs](installer/setup.mjs) `run`, [windows.mjs](installer/windows.mjs) `windows` | [installer.test.mjs](test/installer.test.mjs), [manual](installer/README.md) |
 | restart-botao | reiniciar pela sidebar, botão vermelho, Restart now, modal de confirmação | [supervisor-client.js](src/client/supervisor-client.js) `createRestartRunner`, `RestartFooterButton` | [restart-runner.test.mjs](test/restart-runner.test.mjs), [RESTART-DIAGNOSTICS.md](docs/RESTART-DIAGNOSTICS.md) |
 | restart-host | RPC de reinício, suicídio do processo, -Restart destacado, cooldown, recuperar supervisor | [startup.js](src/startup.js) `requestRestart`, `provenAncestry`, `reserveRestartWindow`, `tryRecoverSupervisor` | [restart-cooldown.test.mjs](test/restart-cooldown.test.mjs), [supervisor-rpc.test.mjs](test/supervisor-rpc.test.mjs) |
 | rpc-contrato | endpoints /api/spig-supervisor, envelope client-request, códigos supervisor/ | [rpc.js](src/rpc.js) `dispatchSupervisorRpc`, `registerSupervisorRpc` | [supervisor-rpc.test.mjs](test/supervisor-rpc.test.mjs), [docs/MAPA-SUPERVISOR.md](docs/MAPA-SUPERVISOR.md) |

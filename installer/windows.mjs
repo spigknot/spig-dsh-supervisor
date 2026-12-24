@@ -42,11 +42,64 @@ export async function stage(home, root) {
   if (!existsSync(filePath)) await new SupervisorStore({ filePath }).update({ restartButton: true });
 }
 
-const preflight = `
+// Match the full action emitted by install-supervisor.ps1, including on machines
+// where the uninstaller removed the executable or the staged files are missing.
+// Nothing from the registered command line is evaluated, executed or logged.
+const preflight = String.raw`
 $ErrorActionPreference='Stop'
-if (Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\\' -and $_.TaskName -eq 'DSH Browser Supervisor' }) { exit 31 }
-if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 3080) { exit 32 }
-if (!(Test-Path -LiteralPath "$env:SystemRoot\\System32\\wscript.exe") -or !(Test-Path 'Registry::HKEY_CLASSES_ROOT\\VBScript\\CLSID')) { exit 33 }
+$tasks = @(Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'DSH Browser Supervisor' })
+$busy = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 3080
+if (!(Test-Path -LiteralPath "$env:SystemRoot\System32\wscript.exe") -or !(Test-Path 'Registry::HKEY_CLASSES_ROOT\VBScript\CLSID')) { exit 33 }
+if (!$tasks.Count) {
+  if ($busy) { exit 32 }
+  Write-Output 'fresh'
+  exit 0
+}
+$task = $tasks[0]
+if ($tasks.Count -ne 1 -or @($task.Actions).Count -ne 1 -or $task.State -notin @('Ready','Running') -or
+    $task.Principal.LogonType -ne 'Interactive' -or $task.Principal.RunLevel -ne 'Limited') { exit 31 }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ($task.Principal.UserId -notin @($identity.Name, $identity.User.Value)) {
+  if ($task.Principal.UserId -ne ($identity.Name -split '\\')[-1]) { exit 31 }
+  [xml]$definition = Export-ScheduledTask -TaskPath '\' -TaskName $task.TaskName -ErrorAction Stop
+  $principals = @($definition.Task.Principals.Principal)
+  if ($principals.Count -ne 1 -or [string]$principals[0].UserId -ne $identity.User.Value) { exit 31 }
+}
+$action = $task.Actions[0]
+$state = Join-Path $env:DSH_HOME 'plugins\spig-dsh-supervisor\autostart'
+$stage = Join-Path $state 'runtime\dsh-autostart'
+$runner = Join-Path $state 'run\dsh-web-launcher-hidden.vbs'
+$launcher = Join-Path $stage 'dsh-web-launcher.ps1'
+if ($action.Execute -ne (Join-Path $env:SystemRoot 'System32\wscript.exe') -or $action.WorkingDirectory -ne $stage) { exit 31 }
+$prefix = '//B //Nologo "{0}" -File "{1}" -Port 3080 -StateDir "{2}" -BindMode lan-tailscale -DshUserProfile "{3}" -DshHome "{4}" -DshInstallDir "{5}"' -f $runner,$launcher,$state,$env:USERPROFILE,$env:DSH_HOME,$env:SPIG_DESKTOP
+$pattern = '\A' + [regex]::Escape($prefix) + ' -NodePath "([^"\r\n]+)"(?: -TailscalePath "([^"\r\n]+)")?\z'
+if ($action.Arguments -notmatch $pattern) { exit 31 }
+$node = $Matches[1]
+$tailscale = $Matches[2]
+if ($node -notin @($env:SPIG_NODE, "$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe", "$env:LOCALAPPDATA\Spig\DSH Setup\node-v24.24.0\node.exe")) { exit 31 }
+if ($tailscale -and $tailscale -ne "$env:ProgramFiles\Tailscale\tailscale.exe" -and
+    $tailscale -ne (Get-Command tailscale.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source) { exit 31 }
+if ($busy) {
+  # A previous supervisor may recover automatically while Desktop is installing.
+  # Attribute the listener before even considering the running-instance path.
+  try {
+    if ($task.State -ne 'Running') { exit 32 }
+    $record = Get-Content -LiteralPath (Join-Path $state 'run\dsh-web.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $owner = [int]$record.pid
+    if ($record.kind -ne 'custom' -or $owner -le 0 -or !$record.startTimeUtc) { exit 32 }
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq 3080)
+    if (!$listeners.Count -or '0.0.0.0' -notin $listeners.LocalAddress -or @($listeners | Where-Object OwningProcess -ne $owner).Count) { exit 32 }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $owner" -ErrorAction Stop
+    $created = [DateTimeOffset]::Parse([string]$record.startTimeUtc, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+    $wrapper = [regex]::Escape((Join-Path $state 'runtime\dsh-navegador.mjs'))
+    if ($proc.Name -ne 'node.exe' -or $proc.ExecutablePath -ne $node -or !$proc.CreationDate -or
+        [Math]::Abs((([datetime]$proc.CreationDate).ToUniversalTime() - $created).TotalSeconds) -gt 1 -or
+        $proc.CommandLine -notmatch ('\A(?:"[^"\r\n]+"|\S+)\s+(?:"' + $wrapper + '"|' + $wrapper + ')\s+--no-open\s*\z')) { exit 32 }
+  } catch { exit 32 }
+  Write-Output 'running'
+  exit 0
+}
+Write-Output 'repair'
 `;
 
 export function windows({ home, desktop, packages, exec, shortcut, get = acquire, report = () => {} }) {
@@ -61,10 +114,15 @@ export function windows({ home, desktop, packages, exec, shortcut, get = acquire
   const state = join(home, 'plugins', 'spig-dsh-supervisor', 'autostart');
   const staged = join(state, 'runtime', 'dsh-autostart');
   async function check() {
-    try { await exec(ps, [...base, '-Command', preflight]); }
-    catch (err) {
+    try {
+      const result = (await exec(ps, [...base, '-Command', preflight], {
+        env: { ...process.env, DSH_HOME: home, SPIG_DESKTOP: desktop, SPIG_NODE: process.execPath },
+      })).trim();
+      if (!['fresh', 'repair', 'running'].includes(result)) throw new Error('Unexpected task inspection result');
+      return result;
+    } catch (err) {
       const reason = {
-        31: 'A tarefa DSH Browser Supervisor já existe. Use o DSH Control ou as configurações do Supervisor.',
+        31: 'A tarefa DSH Browser Supervisor não corresponde a esta instalação LAN + Tailscale ou a este usuário. Confira a tarefa e o perfil; nada foi substituído.',
         32: 'A porta 3080 está ocupada. Libere a porta e tente novamente.',
         33: 'Ative o recurso opcional VBScript do Windows para a inicialização sem janela.',
       }[err.code];
@@ -72,7 +130,7 @@ export function windows({ home, desktop, packages, exec, shortcut, get = acquire
     }
   }
   return {
-    home, desktop, packages, check,
+    home, desktop, packages, check, report,
     async prepare() {
       if (!existsSync(exe)) {
         report(`Baixando e verificando o DeepSeek Harness ${version}…`);
@@ -107,9 +165,14 @@ export function windows({ home, desktop, packages, exec, shortcut, get = acquire
       try { await writeFile(shortcut, '[InternetShortcut]\r\nURL=http://127.0.0.1:3080/\r\n', { flag:'wx' }); }
       catch (err) { if (err.code !== 'EEXIST') throw new Error('O DSH está pronto em http://127.0.0.1:3080/, mas não foi possível criar o atalho.'); }
     },
-    async register(mode) {
+    async register(mode, expected = 'fresh') {
       report('Configurando o início após o logon…');
-      await check();
+      const current = await check();
+      if (current === 'running') {
+        report('O Supervisor retomou o serviço. Mantendo a tarefa ativa…');
+        return;
+      }
+      if (current !== expected) throw new Error('A tarefa mudou durante a instalação. Verifique o Agendador antes de tentar novamente.');
       try {
         await exec(ps, [...base, '-File', join(staged, 'install-supervisor.ps1'),
           '-Action', 'Install', '-StateDir', state, '-BindMode', mode,

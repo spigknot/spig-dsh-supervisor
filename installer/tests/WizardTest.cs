@@ -17,7 +17,7 @@ internal static class WizardTest
         Application.SetCompatibleTextRenderingDefault(false);
         Run("contrato interno global", Contrato);
         Run("padroes, textos e versao", Padroes);
-        Run("autorizacao explicita de LAN", Autorizacao);
+        Run("somente Toolkit e informacoes de rede", Opcoes);
         Run("execucao fora da UI e bloqueio", ExecucaoForaDaUi);
         Run("erro seguro sem reexecucao", ErroSeguro);
         Run("acessibilidade, DPI e largura minima", Acessibilidade);
@@ -94,86 +94,54 @@ internal static class WizardTest
         Assert(type.GetMethod("Main", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) == null,
             "Wizard nao pode ter Main");
         ConstructorInfo ctor = type.GetConstructor(BindingFlags.Public | BindingFlags.Instance, null,
-            new Type[] { typeof(string), typeof(Action<bool, bool, Action<string>>) }, null);
-        Assert(ctor != null, "construtor publico Wizard(string, Action<bool,bool,Action<string>>)");
+            new Type[] { typeof(string), typeof(Action<bool, Action<string>>) }, null);
+        Assert(ctor != null, "construtor publico Wizard(string, Action<bool,Action<string>>)");
     }
 
     private static void Padroes()
     {
         int calls = 0;
-        using (Wizard wizard = new Wizard("1.2.6789", delegate(bool lan, bool toolkit, Action<string> report)
+        using (Wizard wizard = new Wizard("1.2.6789", delegate(bool toolkit, Action<string> report)
         {
             Interlocked.Increment(ref calls);
         }))
         {
             ShowOffscreen(wizard);
             Assert(wizard.Text.IndexOf("Spig DSH Setup", StringComparison.Ordinal) >= 0, "titulo da janela");
-            Assert(Text(wizard, "versionLabel").IndexOf("1.2.6789", StringComparison.Ordinal) >= 0, "versao visivel");
-            RadioButton local = (RadioButton)Find(wizard, "localChoice");
-            RadioButton lan = (RadioButton)Find(wizard, "lanChoice");
+            Assert(wizard.Text.IndexOf("1.2.6789", StringComparison.Ordinal) >= 0, "versao visivel");
             CheckBox toolkit = (CheckBox)Find(wizard, "toolkitOption");
-            CheckBox consent = (CheckBox)Find(wizard, "consentOption");
-            Label warning = (Label)Find(wizard, "lanWarning");
             Button install = (Button)Find(wizard, "installButton");
             Panel progress = (Panel)Find(wizard, "progressPanel");
-            Assert(local.Checked && !lan.Checked, "padrao local");
-            Assert(!consent.Checked && !consent.Enabled, "consentimento nao marcado no local");
-            Assert(!warning.Visible, "aviso de LAN oculto no local");
             Assert(!toolkit.Checked, "Toolkit desligado por padrao");
-            Assert(install.Enabled, "instalacao local disponivel");
+            Assert(install.Enabled, "instalacao disponivel");
             Assert(!progress.Visible, "progresso apenas depois de iniciar");
             string features = Text(wizard, "featuresLabel");
             Assert(features.IndexOf("Desktop", StringComparison.OrdinalIgnoreCase) >= 0, "menciona DSH Desktop");
             Assert(features.IndexOf("Node", StringComparison.OrdinalIgnoreCase) >= 0, "menciona Node ausente");
             Assert(features.IndexOf("3080", StringComparison.Ordinal) >= 0, "menciona Web 3080");
-            Assert(features.IndexOf("logon atual", StringComparison.OrdinalIgnoreCase) >= 0, "menciona tarefa no logon atual");
+            Assert(features.IndexOf("logon", StringComparison.OrdinalIgnoreCase) >= 0, "menciona tarefa no logon atual");
             Assert(features.IndexOf("Atalho", StringComparison.OrdinalIgnoreCase) >= 0, "menciona atalho");
             Assert(features.IndexOf("internet", StringComparison.OrdinalIgnoreCase) >= 0, "menciona internet");
             Assert(features.IndexOf("contas", StringComparison.OrdinalIgnoreCase) >= 0, "menciona contas separadas");
-            Assert(Text(wizard, "toolkitHint").IndexOf("opcional", StringComparison.OrdinalIgnoreCase) >= 0, "Toolkit explicado como opcional");
             wizard.Close();
         }
         Assert(calls == 0, "abrir a janela nao pode chamar run");
     }
 
-    private static void Autorizacao()
+    private static void Opcoes()
     {
-        int calls = 0;
-        using (Wizard wizard = new Wizard("1.0", delegate(bool lan, bool toolkit, Action<string> report)
-        {
-            Interlocked.Increment(ref calls);
-        }))
+        using (Wizard wizard = new Wizard("1.1.0", delegate { }))
         {
             ShowOffscreen(wizard);
-            RadioButton local = (RadioButton)Find(wizard, "localChoice");
-            RadioButton lan = (RadioButton)Find(wizard, "lanChoice");
-            CheckBox consent = (CheckBox)Find(wizard, "consentOption");
-            Label warning = (Label)Find(wizard, "lanWarning");
-            Button install = (Button)Find(wizard, "installButton");
-            lan.Checked = true;
-            Application.DoEvents();
-            Assert(lan.Checked && !local.Checked, "LAN selecionada");
-            Assert(warning.Visible, "aviso de LAN visivel");
-            string warningText = Text(wizard, "lanWarning");
-            Assert(warningText.IndexOf("sem login", StringComparison.OrdinalIgnoreCase) >= 0, "risco sem login");
-            Assert(warningText.IndexOf("toda a LAN", StringComparison.OrdinalIgnoreCase) >= 0, "risco em toda a LAN");
-            Assert(warningText.IndexOf("firewall", StringComparison.OrdinalIgnoreCase) >= 0, "explica ausencia de regra de firewall");
-            Assert(consent.Enabled && !consent.Checked, "aceite pendente");
-            Assert(!install.Enabled, "LAN bloqueada sem aceite");
-            consent.Checked = true;
-            Application.DoEvents();
-            Assert(install.Enabled, "LAN liberada com aceite explicito");
-            local.Checked = true;
-            Application.DoEvents();
-            Assert(local.Checked && !warning.Visible, "retorno ao local");
-            Assert(!consent.Checked && !consent.Enabled, "local limpa o aceite");
-            Assert(install.Enabled, "local livre");
-            lan.Checked = true;
-            Application.DoEvents();
-            Assert(!install.Enabled, "novo aceite exigido ao voltar para LAN");
-            wizard.Close();
+            Control body = Find(wizard, "bodyFlow");
+            Assert(body.Controls.Count == 3, "somente Toolkit, titulo e informacoes");
+            Assert(body.Controls[0] is CheckBox && body.Controls[0].Name == "toolkitOption", "apenas Toolkit");
+            Assert(body.Controls[1].Text == "O que será preparado", "titulo");
+            string info = Text(wizard, "featuresLabel");
+            Assert(info.Contains("LAN") && info.Contains("Tailscale") && info.Contains("sem senha"), "rede sem senha informada");
+            Assert(info.Contains("firewall"), "sem alteracao de firewall");
+            Assert(info.Contains("bandeja") && info.Contains("desinstalação"), "informa controles e desinstalacao");
         }
-        Assert(calls == 0, "selecionar opcoes nao pode executar a instalacao");
     }
 
     private static void ExecucaoForaDaUi()
@@ -181,15 +149,13 @@ internal static class WizardTest
         int uiThread = Thread.CurrentThread.ManagedThreadId;
         int runThread = 0;
         int calls = 0;
-        bool gotLan = true;
         bool gotToolkit = false;
         ManualResetEvent started = new ManualResetEvent(false);
         ManualResetEvent release = new ManualResetEvent(false);
-        using (Wizard wizard = new Wizard("1.0", delegate(bool lan, bool toolkit, Action<string> report)
+        using (Wizard wizard = new Wizard("1.0", delegate(bool toolkit, Action<string> report)
         {
             Interlocked.Increment(ref calls);
             runThread = Thread.CurrentThread.ManagedThreadId;
-            gotLan = lan;
             gotToolkit = toolkit;
             report("Baixando componentes oficiais");
             started.Set();
@@ -208,13 +174,12 @@ internal static class WizardTest
                 Click(install);
                 Assert(started.WaitOne(3000), "run nao iniciou");
                 Assert(runThread != uiThread, "run deve executar fora da thread da UI");
-                Assert(!gotLan && gotToolkit, "opcoes do wizard entregues ao engine");
+                Assert(gotToolkit, "opcoes do wizard entregues ao engine");
                 Assert(WaitUntil(delegate { return Text(wizard, "logTextBox").IndexOf("Baixando componentes oficiais", StringComparison.Ordinal) >= 0; }, 2000),
                     "relato do engine publicado na UI");
                 Assert(calls == 1, "uma unica execucao");
                 Assert(!install.Enabled && !close.Enabled, "botoes bloqueados durante execucao");
-                Assert(!toolkit.Enabled && !((RadioButton)Find(wizard, "localChoice")).Enabled &&
-                    !((CheckBox)Find(wizard, "consentOption")).Enabled, "opcoes bloqueadas durante execucao");
+                Assert(!toolkit.Enabled, "Toolkit bloqueado durante execucao");
                 Assert(progress.Visible, "progresso visivel");
                 Assert(Text(wizard, "statusLabel").IndexOf("Instalando", StringComparison.OrdinalIgnoreCase) >= 0,
                     "estado de progresso");
@@ -244,7 +209,7 @@ internal static class WizardTest
     private static void ErroSeguro()
     {
         int calls = 0;
-        using (Wizard wizard = new Wizard("1.0", delegate(bool lan, bool toolkit, Action<string> report)
+        using (Wizard wizard = new Wizard("1.0", delegate(bool toolkit, Action<string> report)
         {
             Interlocked.Increment(ref calls);
             throw new InvalidOperationException("Nao foi possivel baixar o Node.js. Confira a internet e tente novamente.");
@@ -273,13 +238,13 @@ internal static class WizardTest
 
     private static void Acessibilidade()
     {
-        using (Wizard wizard = new Wizard("1.0", delegate(bool lan, bool toolkit, Action<string> report) { }))
+        using (Wizard wizard = new Wizard("1.0", delegate(bool toolkit, Action<string> report) { }))
         {
             Assert(wizard.AutoScaleMode == AutoScaleMode.Dpi, "AutoScaleMode deve ser Dpi");
             ShowOffscreen(wizard);
             string[] named = new string[]
             {
-                "localChoice", "lanChoice", "consentOption", "toolkitOption",
+                "toolkitOption",
                 "installButton", "closeButton", "progressBar", "logTextBox"
             };
             for (int i = 0; i < named.Length; i++)

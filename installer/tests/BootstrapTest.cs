@@ -18,8 +18,10 @@ class BootstrapTest {
             Check(Bootstrap.Supported("v22.15.0\r\n"));
             Check(!Bootstrap.Supported("v22.15.0-rc.1"));
             Check(Bootstrap.SetupNodePath(dir) == Path.Combine(dir, "Spig", "DSH Setup", "node-v24.24.0", "node.exe"));
-            Check(Bootstrap.Options(false,false) == "local basic");
-            Check(Bootstrap.Options(true,true) == "lan toolkit");
+            Check(Bootstrap.Options(false) == "basic");
+            Check(Bootstrap.Options(true) == "toolkit");
+            Check(Bootstrap.Home(null,dir) == Path.Combine(dir,".dsh"));
+            Check(Bootstrap.Home(dir,dir) == dir);
         } finally { Directory.Delete(dir,true); }
         Console.WriteLine("Bootstrap OK");
     }

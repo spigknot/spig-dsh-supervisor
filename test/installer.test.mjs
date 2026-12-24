@@ -4,12 +4,76 @@ import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, existsSync
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
-test('only explicit consent enables LAN and Toolkit; no opening on failed readiness', async t => {
+test('Toolkit installation also uses LAN + Tailscale; no opening on failed readiness', async t => {
   const { run } = await import('../installer/setup.mjs');
   const { log, io } = fixture(t);
   io.health = async () => false;
-  await assert.rejects(run(io, { lan: true, toolkit: true }), /3080/);
+  await assert.rejects(run(io, { toolkit: true }), /3080/);
   assert.deepEqual(log, ['check', 'desktop', 'spig-dsh-supervisor', 'spig-dsh-toolkit', 'stage', 'lan-tailscale']);
+});
+
+function previousSetup(t, names = ['spig-dsh-supervisor']) {
+  const f = fixture(t);
+  const packages = join(f.dir, 'Spig', 'DSH Setup', 'packages');
+  const previous = join(packages, 'a'.repeat(32));
+  f.io.packages = join(packages, 'b'.repeat(32));
+  mkdirSync(previous, { recursive:true });
+  const manifest = { dependencies:{}, dsh:{profile:{bundles:['other-plugin', ...names]}} };
+  populate(f.profile, previous, names, manifest);
+  f.io.check = async () => 'repair';
+  return {...f, previous, manifest};
+}
+
+function populate(profile, previous, names, manifest) {
+  for (const name of names) {
+    const path = join(profile, 'node_modules', name);
+    mkdirSync(path, { recursive:true });
+    const archive = join(previous, name + '.tgz');
+    writeFileSync(archive, 'fixture');
+    manifest.dependencies[name] = 'file:' + archive.replaceAll('\\', '/');
+    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.0.0' : '2.4.0-rc.1' }));
+    for (const file of ['lib/index.js','lib/client.js','cordis.patch.yml','src/startup.js','src/store.js','src/client/restart-policy.js', 'autostart/dsh-navegador.mjs','autostart/dsh-autostart/install-supervisor.ps1','autostart/dsh-autostart/supervisor-control.ps1']) {
+      mkdirSync(join(path, file, '..'), {recursive:true});
+      writeFileSync(join(path, file), 'fixture');
+    }
+  }
+  writeFileSync(join(profile,'package.json'), JSON.stringify(manifest));
+}
+
+test('reinstall after Desktop removal preserves Setup bundles, profile and Toolkit even when unchecked', async t => {
+  const {run} = await import('../installer/setup.mjs');
+  const {io, profile, log, manifest} = previousSetup(t, ['spig-dsh-supervisor','spig-dsh-toolkit']);
+  writeFileSync(join(profile,'cordis.patch.yml'), 'keep this');
+  await run(io, { toolkit:false });
+  assert.deepEqual(log, ['desktop','stage','lan-tailscale','open']);
+  assert.deepEqual(JSON.parse(readFileSync(join(profile,'package.json'))), manifest);
+  assert.equal(readFileSync(join(profile,'cordis.patch.yml'),'utf8'),'keep this');
+});
+
+test('repair restores an incomplete managed Supervisor instead of executing a broken runtime', async t => {
+  const {run} = await import('../installer/setup.mjs');
+  const {io, profile, log, manifest} = previousSetup(t);
+  const module = join(profile,'node_modules','spig-dsh-supervisor');
+  io.install = async names => {
+    log.push(...names);
+    mkdirSync(join(module,'autostart','dsh-autostart'), {recursive:true});
+    writeFileSync(join(module,'autostart','dsh-autostart','install-supervisor.ps1'),'fixture');
+  };
+  // A manifest with only the JS entries is not enough to start the service.
+  writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest));
+  const original = join(module, 'autostart', 'dsh-autostart', 'install-supervisor.ps1');
+  if (existsSync(original)) rmSync(original);
+  await run(io, {});
+  assert.deepEqual(log,['desktop','spig-dsh-supervisor','stage','lan-tailscale','open']);
+});
+
+test('repair refuses a failed reinstall even when the old module directory still exists', async t => {
+  const {run} = await import('../installer/setup.mjs');
+  const {io,previous,log} = previousSetup(t);
+  rmSync(join(previous, 'spig-dsh-supervisor.tgz'));
+  io.install = async () => {};
+  await assert.rejects(run(io, {}), /spig-dsh-supervisor/);
+  assert.deepEqual(log, ['desktop']);
 });
 
 test('reject existing or unverified Web bundles before task registration', async t => {
@@ -26,22 +90,119 @@ test('reject existing or unverified Web bundles before task registration', async
   assert.equal(log.includes('stage'), false);
 });
 
+// Run the real preflight logic with a fake Scheduler and no network queries.
+// Never execute the action, call a real Scheduler cmdlet or use a live listener.
+async function inspectFixture(t, patch = '', busy = false) {
+  const { windows } = await import('../installer/windows.mjs');
+  const { execFileSync } = await import('node:child_process');
+  const { dir } = fixture(t);
+  const io = windows({home:dir, desktop:join(dir,'Desktop'), packages:dir, exec:async (ps, args, options) => {
+    assert.equal(args.at(-2), '-Command');
+    const code = args.at(-1).replace('[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()', busy ? '@([pscustomobject]@{Port=3080})' : '@()');
+    assert.doesNotMatch(code, /GetActiveTcpListeners|(?:Start|Stop|Register|Unregister)-ScheduledTask/i);
+    const script = String.raw`
+$ErrorActionPreference='Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$state = Join-Path $env:FIXTURE_DIR 'plugins\spig-dsh-supervisor\autostart'
+$stage = Join-Path $state 'runtime\dsh-autostart'
+$runner = Join-Path $state 'run\dsh-web-launcher-hidden.vbs'
+$launcher = Join-Path $stage 'dsh-web-launcher.ps1'
+$desktop = Join-Path $env:FIXTURE_DIR 'Desktop'
+$node = Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'
+$taskArgs = '//B //Nologo "{0}" -File "{1}" -Port 3080 -StateDir "{2}" -BindMode lan-tailscale -DshUserProfile "{3}" -DshHome "{4}" -DshInstallDir "{5}" -NodePath "{6}"' -f $runner,$launcher,$state,$env:USERPROFILE,$env:FIXTURE_DIR,$desktop,$node
+$action = @{ Execute=(Join-Path $env:SystemRoot 'System32\wscript.exe'); WorkingDirectory=$stage; Arguments=$taskArgs }
+$fixtureTask = @{TaskName='DSH Browser Supervisor'; TaskPath='\'; State='Ready'; Principal=@{UserId=$identity.Name; LogonType='Interactive'; RunLevel='Limited'}; Actions=@($action)}
+function Get-ScheduledTask { $fixtureTask }
+function Export-ScheduledTask { '<Task><Principals><Principal><UserId>' + $identity.User.Value + '</UserId></Principal></Principals></Task>' }
+function Get-NetTCPConnection { throw 'not expected' }
+function Get-CimInstance { throw 'not expected' }
+function Test-Path { return $true }
+${patch}
+${code}`;
+    try { return execFileSync(ps, [...args.slice(0,-1),script], {
+      env: {...process.env, ...options?.env, FIXTURE_DIR:dir}, windowsHide:true, encoding:'utf8',timeout:12000,stdio:'pipe',
+    }); } catch (err) { throw Object.assign(new Error('fixture refused'), {code: err.status}); }
+  }});
+  return io.check();
+}
+
+test('Windows: same-user logon task left after uninstall permits repair, not arbitrary tasks', {skip:process.platform !== 'win32'}, async t => {
+  assert.equal(await inspectFixture(t), 'repair');
+  assert.equal(await inspectFixture(t, '$fixtureTask.Principal.UserId=$env:USERNAME'), 'repair');
+  for (const mutation of [
+    "$fixtureTask.Principal.UserId='S-1-5-18'", "$fixtureTask.Principal.RunLevel='Highest'",
+    "$action.Arguments += ' -Port 3080'", "$action.WorkingDirectory='C:\\other'",
+    "$action.Execute='C:\\other.exe'", "$action.Arguments=$action.Arguments.Replace('lan-tailscale','loopback')",
+    "$action.Arguments=$action.Arguments.Replace('dsh-web-launcher.ps1','foreign.ps1')",
+    "$fixtureTask.Actions=@($action,$action)",
+  ]) await assert.rejects(inspectFixture(t,mutation), /tarefa/);
+});
+
+test('Windows: if 3080 comes back during Desktop installation, do not replace a live task', {skip:process.platform !== 'win32'}, async t => {
+  const active = String.raw`
+$fixtureTask.State='Running'
+$fixtureListeners = @([pscustomobject]@{LocalPort=3080;OwningProcess=1234;LocalAddress='0.0.0.0'})
+function Get-NetTCPConnection { $fixtureListeners }
+$wrapper = Join-Path $state 'runtime\dsh-navegador.mjs'
+$created = [datetime]'2026-12-12T12:12:12Z'
+function Get-Content { '{"pid":1234,"kind":"custom","startTimeUtc":"2026-12-12T12:12:12Z"}' }
+function Get-CimInstance { @{Name='node.exe';ExecutablePath=$node;CommandLine=('"{0}" "{1}" --no-open' -f $node,$wrapper);CreationDate=$created} }
+`;
+  assert.equal(await inspectFixture(t,active,true), 'running');
+  for (const change of ["$fixtureListeners[0].OwningProcess=5555", "$created=$created.AddMinutes(1)", "$wrapper='C:\\other.mjs'"]) {
+    await assert.rejects(inspectFixture(t,active + change,true), /3080/);
+  }
+});
+
+test('a second install only checks health and opens the existing supervised Web', async t => {
+  const {run} = await import('../installer/setup.mjs');
+  const {io,log} = previousSetup(t);
+  io.check = async () => 'running';
+  io.health = async () => { log.push('probe'); return true; };
+  await run(io, {});
+  assert.deepEqual(log,['desktop','probe','open']);
+});
+
+test('registration rechecks the task before any write and leaves recovered services alone', async t => {
+  const {windows} = await import('../installer/windows.mjs');
+  const {dir} = fixture(t);
+  const calls = [];
+  let state = 'repair';
+  const io = windows({ home:dir, packages:dir, desktop:dir, exec: async (_,args) => {
+    calls.push(args);
+    return state;
+  }});
+  await io.register('lan-tailscale','repair');
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].includes('-File'));
+  state = 'running';
+  await io.register('lan-tailscale','repair');
+  assert.equal(calls.length,3);
+  state = 'repair';
+  await assert.rejects(io.register('lan-tailscale','fresh'), /tarefa mudou/);
+  assert.equal(calls.length,4);
+  state = 'fresh';
+  await assert.rejects(io.register('lan-tailscale','repair'), /tarefa mudou/);
+  assert.equal(calls.length,5);
+});
+
 test('Windows adapter uses staged installer and verifies owned status with a fake runner', async t => {
   const { windows } = await import('../installer/windows.mjs');
   const { dir } = fixture(t);
   const commands = [];
   const io = windows({ home:dir, desktop:join(dir,'Desktop'), packages:dir, exec: async (...args) => {
     commands.push(args);
+    if (args[1].includes('-Command')) return 'fresh';
     return JSON.stringify({ supervisorRunning:true, dshRunning:true, webHealth:'ready', port:3080 });
   }});
   await io.check();
   assert.ok(commands[0][1].some(s => s.includes('Get-ScheduledTask |') && s.includes('TaskPath')),
     'an empty Scheduler root must not trigger a filtered CIM no-match error');
-  await io.register('loopback');
+  await io.register('lan-tailscale');
   const [, args] = commands.at(-1);
   assert.ok(args.includes(join(dir, 'plugins','spig-dsh-supervisor','autostart','runtime','dsh-autostart','install-supervisor.ps1')));
   assert.equal(args[args.indexOf('-NodePath') + 1], process.execPath);
-  assert.equal(args[args.indexOf('-BindMode') + 1], 'loopback');
+  assert.equal(args[args.indexOf('-BindMode') + 1], 'lan-tailscale');
   assert.equal(await io.health(), true);
   assert.ok(commands.at(-1)[1].includes('-ProbeHealth'));
 });
@@ -111,7 +272,7 @@ test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, a
 
 test('bootstrap refuses invalid modes without touching Windows or printing raw exceptions', async () => {
   const { spawnSync } = await import('node:child_process');
-  const result = spawnSync(process.execPath, ['installer/main.mjs', 'lan', 'true'], { encoding:'utf8' });
+  const result = spawnSync(process.execPath, ['installer/main.mjs', 'local', 'basic'], { encoding:'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^ERROR Opções/);
   assert.equal(result.stderr, '');
@@ -126,7 +287,7 @@ test('registration is blocked on task, port, or missing VBScript and never skips
       calls++;
       throw Object.assign(new Error('raw output'), {code});
     }});
-    await assert.rejects(io.register('loopback'), message);
+    await assert.rejects(io.register('lan-tailscale'), message);
     assert.equal(calls, 1);
   }
   const io = windows({ home:dir, desktop:dir, packages:dir, exec: async () => JSON.stringify({ supervisorRunning:true, dshRunning:true, port:3080, webHealth:'ready-collision' }) });
@@ -161,13 +322,16 @@ function fixture(t) {
   const profile = join(dir, 'profiles', 'web');
   const log = [];
   const io = {
-    home: dir, desktop: join(dir, 'desktop'), packages: join(dir, 'packages'),
-    check: async () => log.push('check'),
+    home: dir, desktop: join(dir, 'desktop'), packages: join(dir, 'packages', 'b'.repeat(32)),
+    check: async () => { log.push('check'); return 'fresh'; },
     prepare: async () => log.push('desktop'),
     install: async names => {
       log.push(...names);
-      for (const name of names) mkdirSync(join(profile, 'node_modules', name), { recursive: true });
-      writeFileSync(join(profile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: names } } }));
+      mkdirSync(io.packages, {recursive:true});
+      const path = join(profile,'package.json');
+      const manifest = existsSync(path) ? JSON.parse(readFileSync(path)) : {dependencies:{}, dsh:{profile:{bundles:[]}}};
+      manifest.dsh.profile.bundles = [...new Set([...manifest.dsh.profile.bundles, ...names])];
+      populate(profile, io.packages, names, manifest);
     },
     stage: async () => log.push('stage'),
     register: async mode => log.push(mode),
@@ -177,9 +341,9 @@ function fixture(t) {
   return { dir, profile, log, io };
 }
 
-test('fresh setup installs only the Web Supervisor and defaults to local access', async t => {
+test('fresh setup installs only the Web Supervisor and always enables LAN + Tailscale', async t => {
   const { run } = await import('../installer/setup.mjs');
   const { log, io } = fixture(t);
   await run(io, {});
-  assert.deepEqual(log, ['check', 'desktop', 'spig-dsh-supervisor', 'stage', 'loopback', 'open']);
+  assert.deepEqual(log, ['check', 'desktop', 'spig-dsh-supervisor', 'stage', 'lan-tailscale', 'open']);
 });

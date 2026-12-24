@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './setup.mjs';
 import { windows } from './windows.mjs';
 
-const [mode, extras] = process.argv.slice(2);
+const extras = process.argv[2];
 const env = process.env;
 const exec = async (file, args, options) => {
   const result = await promisify(execFile)(file, args, {
@@ -18,7 +18,7 @@ const exec = async (file, args, options) => {
 let step = 'Verificando o Windows';
 const report = text => { step = text; console.log('STEP ' + text); };
 try {
-  if (process.argv.length !== 4 || !['local', 'lan'].includes(mode) || !['basic', 'toolkit'].includes(extras)) {
+  if (process.argv.length !== 3 || !['basic', 'toolkit'].includes(extras)) {
     throw new Error('Opções de instalação inválidas. Abra o assistente.');
   }
   if (process.platform !== 'win32' || !env.SPIG_SHORTCUT || !isAbsolute(env.SPIG_SHORTCUT) || env.DSH_PROFILE || env.DSH_PROFILE_DIR) {
@@ -31,7 +31,7 @@ try {
   const desktop = roots.find(root => existsSync(join(root, 'DeepSeek Harness.exe'))) || roots[0];
   const io = windows({ home, desktop, packages: dirname(fileURLToPath(import.meta.url)), exec, report, shortcut: env.SPIG_SHORTCUT });
   report(step);
-  await run(io, { lan: mode === 'lan', toolkit: extras === 'toolkit' });
+  await run(io, { toolkit: extras === 'toolkit' });
 } catch (error) {
   // Never forward captured CLI output, local paths or inherited credentials to the GUI.
   const message = error.constructor === Error && !error.code && !error.cmd && !/[\r\n]/.test(error.message)

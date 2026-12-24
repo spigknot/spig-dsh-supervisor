@@ -7,6 +7,10 @@ if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw 'Wrong setu
 if ((Get-FileHash $exe).Hash.ToLowerInvariant() + '  Spig-DSH-Setup.exe' -cne (Get-Content "$exe.sha256" -Raw).Trim()) { throw 'Wrong EXE checksum' }
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
 if (!$assembly.EntryPoint -or $assembly.EntryPoint.DeclaringType.Name -ne 'Program') { throw 'Wrong executable entrypoint' }
+foreach ($type in @('Tray','Uninstall','Integration')) {
+    if (!$assembly.GetType($type)) { throw "Missing installed helper: $type" }
+}
+if ($assembly.EntryPoint.GetParameters().Count -ne 1) { throw 'Missing helper mode dispatch' }
 $names = $assembly.GetManifestResourceNames()
 foreach ($file in @('main.mjs','setup.mjs','windows.mjs','spig-dsh-supervisor.tgz')) {
     if ($file -notin $names -or $assembly.GetManifestResourceStream($file).Length -lt 100) { throw "Missing payload: $file" }
