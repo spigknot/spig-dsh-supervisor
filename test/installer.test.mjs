@@ -303,6 +303,32 @@ test('released setup versions cannot be reused when the installer changes', asyn
   checkVersion('1.0.0', [], ['installer/windows.mjs']);
 });
 
+test('setup tags are annotated-version gates for automatic release', async () => {
+  const { checkTag, tagVersion } = await import('../installer/version.mjs');
+  assert.equal(tagVersion('setup-v1.4.0'), '1.4.0');
+  checkTag('1.4.0', 'setup-v1.4.0', ['setup-v1.3.0']);
+  checkTag('1.4.0', 'setup-v1.4.0', ['setup-v1.3.0', 'setup-v1.4.0']);
+  assert.throws(() => tagVersion('1.4.0'), /setup-vX\.Y\.Z|cannot|Expected/);
+  assert.throws(() => tagVersion('setup-v1.4'), /setup-vX\.Y\.Z/);
+  assert.throws(() => checkTag('1.4.0', 'setup-v1.4.1', ['setup-v1.3.0']), /does not match/);
+  assert.throws(() => checkTag('1.3.1', 'setup-v1.3.1', ['setup-v1.4.0']), /not newer/);
+  assert.throws(() => checkTag('1.4.0', 'setup-v1.4.0', ['setup-v1.5.0']), /not newer/);
+});
+
+test('the Windows workflow builds and publishes the Setup when a setup-v tag arrives', () => {
+  const workflow = readFileSync('.github/workflows/setup.yml', 'utf8');
+  assert.match(workflow, /contents: write/);
+  assert.match(workflow, /tags:\s*\n\s*- 'setup-v\*'/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /node installer\/version\.mjs --tag/);
+  assert.match(workflow, /installer\/build\.ps1/);
+  assert.match(workflow, /gh release create/);
+  assert.match(workflow, /Spig-DSH-Setup\.exe\.sha256/);
+  assert.match(workflow, /releases\/download\/\$env:TAG/);
+  assert.match(workflow, /curl\.exe -sSL -o NUL -w/);
+  assert.match(readFileSync('UPDATE.md','utf8'), /setup-vX\.Y\.Z/);
+});
+
 test('standalone installer honors the actual packaged plugin contract', async () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const startup = await import('../src/startup.js');

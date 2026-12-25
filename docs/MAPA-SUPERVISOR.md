@@ -267,7 +267,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `installer/tests/PackageTest.ps1` | Versão, hash, recursos e ponto de entrada do EXE. |
 | `installer/tests/BootstrapTest.cs` | Seleção do Node, hash e opções. |
 | `installer/tests/WizardTest.cs` | Exercício da UI com backend de teste. |
-| `.github/workflows/setup.yml` | Compilação Windows e testes sem publicação automática. |
+| `.github/workflows/setup.yml` | Validação Windows e publicação automática dos assets ao receber tag `setup-v*`, ou por `workflow_dispatch`. |
 
 ## 10. Docs e raiz do repositório
 
@@ -287,6 +287,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `README.md` | Apresentação, instalação e comandos do plugin. |
 | `LICENSE` | Licença MIT. |
 | `RECOVERY.md` | Procedimento emergencial quando o DSH não abre. |
+| `UPDATE.md` | Procedimento publicar versões `setup-vX.Y.Z` com tag, build e release automáticos. |
 | `.github/workflows/code-map.yml` | CI leve push/PR (4 passos): paridade do bundle (`build --check`), gate de rotas, gate de inventário e fixtures dos dois gates. Não roda `npm run check` integral nem a suíte completa. |
 | `icon.svg` | Ícone do plugin. |
 | `docs/INCIDENTE-2026-11-29.md` | Linha do tempo do YAML zerado (52.110 bytes). |

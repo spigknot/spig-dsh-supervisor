@@ -37,6 +37,7 @@ const ROOT_FILES = new Set([
 	'LICENSE',
 	'MAPA-SUPERVISOR.md',
 	'RECOVERY.md',
+	'UPDATE.md',
 ]);
 
 const SCOPE_PREFIXES = [/^installer\//u, /^src\//u, /^autostart\//u, /^ops\//u, /^scripts\//u, /^locale\//u, /^\.github\/workflows\//u];

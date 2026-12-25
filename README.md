@@ -44,6 +44,8 @@ and [docs/CUTOVER.md](docs/CUTOVER.md).
 
 **Bandeja e desinstalação (Setup 1.2.0):** clique com o botão direito no ícone do DSH junto ao relógio (se necessário, abra os ícones ocultos). Use **Parar** ou **Reiniciar** com o Web ativo e **Iniciar** quando parado. Para remover, escolha **Configurações do Windows → Aplicativos instalados → DeepSeek Harness → Desinstalar**. Na instalação padrão por usuário, confirme **Sim** para encerrar o DSH e prosseguir ou **Não** para cancelar. Salve o trabalho antes. Abrir diretamente o desinstalador do fabricante não aciona essa confirmação.
 
+**Publicação de versões (Setup 1.4.0):** crie e envie a tag anotada `setup-vX.Y.Z`; o workflow **Windows Setup** compila, testa e publica o EXE e o `.sha256` na release. O procedimento completo está em [UPDATE.md](UPDATE.md).
+
 ## Manual plugin installation — no Setup required
 
 1. Install [DeepSeek Harness Desktop](https://deepseek.com/download/) and [Node.js LTS](https://nodejs.org/) ≥ 22.15. Start `dsh web` and use the **Web** profile, not the separate Desktop profile.

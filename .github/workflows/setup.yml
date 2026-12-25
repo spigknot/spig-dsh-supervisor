@@ -1,21 +1,132 @@
 name: Windows Setup
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'setup-v*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag setup-vX.Y.Z a publicar (vazio = installer/VERSION)'
+        required: false
+        type: string
+
 permissions:
   contents: read
+
 jobs:
   setup:
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.select.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Require a new version for installer changes since the latest release
-        run: node installer/version.mjs
+
+      - name: Select and validate the Setup tag
+        id: select
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          MANUAL_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+        run: |
+          $tag = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } elseif ($env:MANUAL_TAG) { $env:MANUAL_TAG } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { 'setup-v' + (Get-Content installer/VERSION -Raw).Trim() } else { '' }
+          if ($tag) {
+            node installer/version.mjs --tag $tag
+          } else {
+            node installer/version.mjs
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Check staged runtime and installation contracts
         run: node --test test/installer.test.mjs test/autostart-startup.test.mjs
+
       - name: Build and verify the EXE without running the installer
         shell: pwsh
         run: ./installer/build.ps1 -OutputDir "$env:RUNNER_TEMP\setup"
+
+      - name: Store the built Setup for the release job
+        if: steps.select.outputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-windows
+          path: |
+            ${{ runner.temp }}/setup/Spig-DSH-Setup.exe
+            ${{ runner.temp }}/setup/Spig-DSH-Setup.exe.sha256
+          retention-days: 7
+
+  release:
+    needs: setup
+    if: needs.setup.outputs.tag != '' && (github.event_name != 'pull_request')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.setup.outputs.tag }}
+      REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Download the built Setup
+        uses: actions/download-artifact@v4
+        with:
+          name: setup-windows
+          path: ${{ runner.temp }}/release
+
+      - name: Verify the local checksum before publishing
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\release\Spig-DSH-Setup.exe"
+          $sha = "$exe.sha256"
+          if (-not (Test-Path $exe) -or -not (Test-Path $sha)) { throw 'Missing built assets' }
+          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = (Get-Content $sha -Raw).Trim().Split()[0].ToLowerInvariant()
+          if ($actual -ne $expected) { throw 'Built EXE checksum does not match .sha256' }
+
+      - name: Publish the GitHub release for the tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:TAG -replace '^setup-v', ''
+          $exe = "$env:RUNNER_TEMP\release\Spig-DSH-Setup.exe"
+          $sha = "$exe.sha256"
+          $notes = @"
+          Instalador Windows x64 do Spig DSH Setup, versão $version.
+
+          - Configura o DSH no logon do Windows com acesso LAN + Tailscale na porta 3080, sem login no navegador.
+          - Inclui o Supervisor e integra a bandeja e a desinstalação assistida na instalação padrão por usuário.
+          - Opcionalmente instala o Spig DSH Toolkit.
+
+          O executável não tem assinatura digital; confira o SHA-256. Para uso em redes confiáveis, sem encaminhar a porta 3080 para a internet.
+
+          Guia: https://github.com/$env:REPOSITORY/blob/$env:TAG/installer/README.md
+          "@
+          gh release create $env:TAG $exe $sha --repo $env:REPOSITORY --title "Spig DSH Setup $version — Windows x64" --notes $notes --latest --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $draft = gh release view $env:TAG --repo $env:REPOSITORY --json isDraft --jq '.isDraft'
+          if ($LASTEXITCODE -ne 0 -or $draft -ne 'false') { throw 'Release was not published' }
+
+      - name: Verify the public release assets and checksum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = "$env:RUNNER_TEMP\verify"
+          gh release download $env:TAG --repo $env:REPOSITORY --pattern 'Spig-DSH-Setup.exe' --dir $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release download $env:TAG --repo $env:REPOSITORY --pattern 'Spig-DSH-Setup.exe.sha256' --dir $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = (Get-Content "$dir\Spig-DSH-Setup.exe.sha256" -Raw).Trim().Split()[0].ToLowerInvariant()
+          $actual = (Get-FileHash "$dir\Spig-DSH-Setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw 'Public release checksum mismatch' }
+          $code = curl.exe -sSL -o NUL -w "%{http_code}" "https://github.com/$env:REPOSITORY/releases/download/$env:TAG/Spig-DSH-Setup.exe"
+          if ($code -ne '200') { throw "Public download returned $code" }
+          $latest = gh api "repos/$env:REPOSITORY/releases/latest" --jq '.tag_name'
+          if ($LASTEXITCODE -ne 0 -or $latest -ne $env:TAG) { throw 'Release is not the latest published release' }
