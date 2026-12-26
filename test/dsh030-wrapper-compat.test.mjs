@@ -90,3 +90,51 @@ test('DSH 0.3 web CLI keeps URL/token startup line and per-authority login cooki
 	assert.match(auth, /res\.writeHead\(303,/);
 	assert.match(auth, /label: "dsh web"/);
 });
+
+test('real DSH 0.3 admission lets a browser login reach supervisor routes and keeps every other peer out', { skip: !raw030, timeout: 10_000 }, async (t) => {
+	const { createRequire } = await import('node:module');
+	const { registerSupervisorRpc, SUPERVISOR_RPC_ENDPOINTS } = await import('../src/rpc.js');
+	const requireDsh = createRequire(join(raw030, 'dsh-client-connection', 'package.json'));
+	const { Context } = requireDsh('@deepseek-ai/cordis');
+	const ctx = new Context();
+	t.after(() => ctx.fiber.dispose());
+	await ctx.plugin(requireDsh('@deepseek-ai/dsh-client-connection'), {}).await();
+	await ctx.plugin(requireDsh('@deepseek-ai/dsh-device-hub').default, {}).await();
+	const browser = ctx.connection.createPeer({ principal: { kind: 'owner' } });
+	const api = ctx.connection.createPeer({ principal: { kind: 'owner' } });
+	ctx.deviceHub.bindLogin(browser, { id: 'fixture-phone', kind: 'phone', secure: false });
+	let admitted = browser;
+	ctx.connection.authentication.register({ authenticate: () => admitted });
+	// Fakes only: this must never reach the Scheduler or restart a live host.
+	const effects = [];
+	const deps = {
+		store: { snapshot: () => { effects.push('get'); return { restartButton: true }; }, update: async () => { effects.push('update'); return { restartButton: true }; } },
+		startup: {
+			getStatus: async () => { effects.push('status'); return { installed: true }; },
+			setEnabled: async () => { effects.push('setStartup'); return {}; },
+			querySupervisor: async () => { effects.push('query'); return {}; },
+			requestRestart: async () => { effects.push('restart'); return { mode: 'unmanaged' }; },
+		},
+	};
+	await ctx.plugin({ name: 'supervisor-routes', inject: ['connection'], apply: (scope) => registerSupervisorRpc(scope, deps) }).await();
+	const transport = ctx.connection.createSharedFetchHandler('/api');
+	const call = (endpoint, origin = 'http://localhost:3080') => {
+		const method = `spig-supervisor.${endpoint}`;
+		return transport.fetch(new Request(`http://dsh.internal/api/${method}`, {
+			method: 'POST', headers: { host: 'localhost:3080', origin, 'content-type': 'application/json' },
+			body: JSON.stringify({ type: 'client-request', rpcId: 'offline', method, payload: {} }),
+		}), admitted ?? browser);
+	};
+	const settings = await call('get');
+	assert.equal(settings.status, 200, 'the footer restart button is mounted from this reply');
+	assert.deepEqual((await settings.json()).result.value, { settings: { restartButton: true } });
+	assert.equal((await call('status')).status, 200);
+	effects.length = 0;
+	assert.equal((await call('restart', 'https://other.invalid')).status, 403);
+	await browser.dispose();
+	for (const peer of [browser, api, undefined]) {
+		admitted = peer;
+		for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) assert.equal((await call(endpoint)).status, 403, endpoint);
+	}
+	assert.deepEqual(effects, [], 'refusals happen before any supervisor effect');
+});

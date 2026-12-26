@@ -36,8 +36,8 @@ using System.Reflection;
 [assembly: AssemblyFileVersion("$version.0")]
 [assembly: AssemblyInformationalVersion("$version")]
 "@ | Set-Content $info -Encoding ascii
-    $toolkit = Join-Path $PSScriptRoot 'vendor\spig-dsh-toolkit-2.5.0-rc.1.tgz'
-    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne '6aef5f77d1dfe5f9f0b02a31b513c69214a4870ea7b939c008529b6c1359e264') { throw 'Unexpected Toolkit archive' }
+    $toolkit = Join-Path $PSScriptRoot 'vendor\spig-dsh-toolkit-2.5.0-rc.3.tgz'
+    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne 'a60f2e97746a996748394492e91a0159f4251065e298eca67f54752d6630f0cf') { throw 'Unexpected Toolkit archive' }
     $resources = @("/resource:$archive,spig-dsh-supervisor.tgz", "/resource:$toolkit,spig-dsh-toolkit.tgz")
     foreach ($file in @('main.mjs','setup.mjs','windows.mjs')) { $resources += "/resource:installer\$file,$file" }
     & $csc @common /target:winexe "/out:$exe" @resources $info installer\Program.cs installer\Bootstrap.cs installer\Wizard.cs installer\Integration.cs installer\Tray.cs installer\Uninstall.cs

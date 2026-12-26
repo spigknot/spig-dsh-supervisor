@@ -202,7 +202,8 @@ function fetchRouteFor(endpoint, deps, connection) {
 }
 
 export function registerSupervisorRpc(ctx, deps) {
-  ctx.inject(["connection"], (connCtx) => {
+  // DSH 0.3: connection.admit() reads the authentication service in this route's Cordis scope.
+  ctx.inject(["connection", "connection.authentication"], (connCtx) => {
     const connection = connCtx.get("connection");
     const register = connection?.fetch?.register;
     if (typeof register !== "function") return;

@@ -24,12 +24,12 @@ try {
         if ((Get-FileHash (Join-Path $dir $file)).Hash -ne (Get-FileHash (Join-Path $PSScriptRoot "..\$file")).Hash) { throw "Wrong embedded code: $file" }
     }
     $toolkit = Join-Path $dir 'spig-dsh-toolkit.tgz'
-    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne '6aef5f77d1dfe5f9f0b02a31b513c69214a4870ea7b939c008529b6c1359e264') { throw 'Incorrect embedded Toolkit' }
+    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne 'a60f2e97746a996748394492e91a0159f4251065e298eca67f54752d6630f0cf') { throw 'Incorrect embedded Toolkit' }
     foreach ($pkg in @('spig-dsh-supervisor', 'spig-dsh-toolkit')) {
         $manifest = tar.exe -xOf (Join-Path $dir "$pkg.tgz") package/package.json
         if ($LASTEXITCODE) { throw "Cannot read embedded manifest: $pkg" }
         $meta = ($manifest -join "`n") | ConvertFrom-Json
-        $expected = if ($pkg -eq 'spig-dsh-supervisor') { '1.1.0' } else { '2.5.0-rc.1' }
+        $expected = if ($pkg -eq 'spig-dsh-supervisor') { '1.1.1' } else { '2.5.0-rc.3' }
         if ($meta.name -cne $pkg -or $meta.version -cne $expected -or $meta.engines.dsh -cne '0.3.0-rc.5') { throw "Wrong DSH compatibility or version: $pkg" }
     }
     $entries = tar.exe -tf (Join-Path $dir 'spig-dsh-supervisor.tgz')

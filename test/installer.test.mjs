@@ -31,7 +31,7 @@ function populate(profile, previous, names, manifest) {
     const archive = join(previous, name + '.tgz');
     writeFileSync(archive, 'fixture');
     manifest.dependencies[name] = 'file:' + archive.replaceAll('\\', '/');
-    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.0' : '2.5.0-rc.1', engines:{dsh:'0.3.0-rc.5'} }));
+    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.1' : '2.5.0-rc.3', engines:{dsh:'0.3.0-rc.5'} }));
     if (name === 'spig-dsh-toolkit') writeFileSync(join(path,'subagent-presets.patch.yml'), 'fixture');
     for (const file of ['lib/index.js','lib/client.js','cordis.patch.yml','src/startup.js','src/store.js','src/client/restart-policy.js', 'autostart/dsh-navegador.mjs','autostart/dsh-autostart/install-supervisor.ps1','autostart/dsh-autostart/supervisor-control.ps1']) {
       mkdirSync(join(path, file, '..'), {recursive:true});
@@ -51,12 +51,12 @@ test('reinstall after Desktop removal preserves Setup bundles, profile and Toolk
   assert.equal(readFileSync(join(profile,'cordis.patch.yml'),'utf8'),'keep this');
 });
 
-test('upgrade only stopped Setup-owned bundles and never reuse a 0.2 toolkit', async t => {
+test('upgrade only stopped Setup-owned bundles from every released pair', async t => {
   const { run } = await import('../installer/setup.mjs');
-  for (const active of [false, true]) {
+  for (const [oldSupervisor, oldToolkit] of [['1.0.0','2.4.0-rc.1'], ['1.1.0','2.5.0-rc.1']]) for (const active of [false, true]) {
     const { io, profile, log, manifest } = previousSetup(t, ['spig-dsh-supervisor', 'spig-dsh-toolkit']);
     const bundled = name => join(profile,'node_modules',name,'package.json');
-    for (const [name,version] of [['spig-dsh-supervisor','1.0.0'], ['spig-dsh-toolkit','2.4.0-rc.1']]) {
+    for (const [name,version] of [['spig-dsh-supervisor',oldSupervisor], ['spig-dsh-toolkit',oldToolkit]]) {
       writeFileSync(bundled(name), JSON.stringify({name,version}));
     }
     if (active) {
@@ -67,7 +67,7 @@ test('upgrade only stopped Setup-owned bundles and never reuse a 0.2 toolkit', a
       await run(io, { toolkit: false });
       assert.deepEqual(log, ['desktop','spig-dsh-supervisor','spig-dsh-toolkit','stage','lan-tailscale','open']);
       assert.deepEqual(JSON.parse(readFileSync(join(profile,'package.json'))).dsh, manifest.dsh);
-      assert.equal(JSON.parse(readFileSync(bundled('spig-dsh-toolkit'))).version, '2.5.0-rc.1');
+      assert.equal(JSON.parse(readFileSync(bundled('spig-dsh-toolkit'))).version, '2.5.0-rc.3');
     }
   }
 });
@@ -278,7 +278,7 @@ test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, a
   const desktop = join(dir,'DeepSeek Harness');
   const shortcut = join(dir,'DSH Web.url');
   const archive = join(dir, 'spig-dsh-toolkit.tgz');
-  writeFileSync(archive, readFileSync('installer/vendor/spig-dsh-toolkit-2.5.0-rc.1.tgz'));
+  writeFileSync(archive, readFileSync('installer/vendor/spig-dsh-toolkit-2.5.0-rc.3.tgz'));
   const io = windows({ home:dir, packages:dir, desktop, shortcut,
     get: async (url, target, hash) => {
       assert.equal(url, 'https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.5-win-x64.exe');
@@ -377,7 +377,7 @@ test('standalone installer honors the actual packaged plugin contract', async ()
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const startup = await import('../src/startup.js');
   assert.equal(pkg.name, 'spig-dsh-supervisor');
-  assert.equal(pkg.version, '1.1.0');
+  assert.equal(pkg.version, '1.1.1');
   assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh-home-paths'], /0\.3\.0-rc\.5/);
   assert.equal(startup.DEFAULT_TASK_NAME, 'DSH Browser Supervisor');

@@ -253,7 +253,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `installer/VERSION` | SemVer independente do pacote do plugin. |
 | `installer/version.mjs` | Compara alterações do instalador ao último tag `setup-v*`, exige nova versão no CI. |
 | `installer/build.ps1` | Testes C#, npm pack, compilação com dois pacotes e checksum. |
-| `installer/vendor/spig-dsh-toolkit-2.5.0-rc.1.tgz` | Tarball npm do toolkit fixado por SHA-256 e incorporado ao Setup; não é parte do plugin Supervisor. |
+| `installer/vendor/spig-dsh-toolkit-2.5.0-rc.3.tgz` | Tarball npm do toolkit fixado por SHA-256 e incorporado ao Setup; não é parte do plugin Supervisor. |
 | `installer/Program.cs` | Entrada Windows e modos do assistente, bandeja e remoção. |
 | `installer/Integration.cs` | Registro por usuário, controle staged e chamada do desinstalador oficial. |
 | `installer/Tray.cs` | Ícone residente e ações conforme o estado do Web. |

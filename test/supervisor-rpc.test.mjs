@@ -207,6 +207,15 @@ function routeFixture(connectionOverrides = {}) {
 	};
 	const connection = {
 		...connectionOverrides,
+		...(typeof connectionOverrides.admit === 'function' ? {
+			admit(request) {
+				// DSH 0.3: Cordis throws here unless the route scope declares the service.
+				if (!injected.includes('connection.authentication')) {
+					throw new Error('cannot get property "connection.authentication" without inject');
+				}
+				return connectionOverrides.admit(request);
+			},
+		} : {}),
 		fetch: {
 			register(route) {
 				assert.equal(routes.has(route.path), false, `duplicate route ${route.path}`);
@@ -223,9 +232,11 @@ function routeFixture(connectionOverrides = {}) {
 			return dispose;
 		},
 	};
+	let injected = [];
 	const ctx = {
 		inject(names, apply) {
-			assert.deepEqual(names, ['connection']);
+			assert.ok(names.includes('connection'));
+			injected = names;
 			apply(connCtx);
 		},
 	};
