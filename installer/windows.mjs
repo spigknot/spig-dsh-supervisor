@@ -9,7 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 const version = '0.3.0-rc.5';
 const desktopUrl = `https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-${version}-win-x64.exe`;
 const desktopHash = '1120cc9f3b0f3e115605cce5405c8786edacf31c406aa578e9baac1e51c0b83e';
-const toolkitHash = 'a60f2e97746a996748394492e91a0159f4251065e298eca67f54752d6630f0cf';
+const toolkitHash = 'cdf2bac47d7cef8aaab4498f920f01e2e15aff89468f974301797e6cc2d539b5';
 
 export function desktopVersion(actual) {
   if (actual.trim() !== version) throw new Error(`Este instalador requer DSH ${version}. Não alteramos a versão instalada. Use a instalação manual ou um Setup compatível.`);

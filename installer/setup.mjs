@@ -24,9 +24,9 @@ function bundleState(io, profile, current, name) {
   }
   const pkg = readProfile(join(root, 'package.json'));
   if (pkg.name && pkg.name !== name) throw new Error(`Pacote inesperado no perfil Web: ${name}.`);
-  const previous = name === supervisor ? ['1.0.0', '1.1.0'] : ['2.4.0-rc.1', '2.5.0-rc.1'];
+  const previous = name === supervisor ? ['1.0.0', '1.1.0', '1.1.1'] : ['2.4.0-rc.1', '2.5.0-rc.1', '2.5.0-rc.3'];
   if (previous.includes(pkg.version)) return 'outdated';
-  const expected = name === supervisor ? '1.1.1' : '2.5.0-rc.3';
+  const expected = name === supervisor ? '1.1.2' : '2.5.0-rc.4';
   if (pkg.version && pkg.version !== expected) {
     throw new Error(`Versão não reconhecida de ${name}. Não substituímos versões desconhecidas ou mais novas.`);
   }

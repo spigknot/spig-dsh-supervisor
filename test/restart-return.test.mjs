@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import vm from 'node:vm';
 import { LocalWeb } from '../autostart/local-web-proxy.mjs';
 
@@ -50,6 +51,95 @@ test('concurrent probes share one in-flight login and discard it if the proxy cl
   const results = await Promise.allSettled([proxy.credentials(true), proxy.credentials(true)]);
   assert.equal(logins, 1);
   assert.deepEqual(results.map(r => r.status), ['rejected', 'rejected']);
+});
+
+test('a fresh probe neither blocks ordinary traffic nor invalidates the valid cached login', async t => {
+  const requests = [];
+  const held = [];
+  const upstream = await listen(t, (req, res) => {
+    requests.push(req.headers.cookie);
+    if (requests.length === 2) { held.push(res); return; }
+    res.writeHead(302, { 'set-cookie': `dsh-auth-test=cache-${requests.length}; Path=/` }).end();
+  });
+  const proxy = new LocalWeb();
+  proxy.target = `http://127.0.0.1:${upstream}/login`;
+  proxy.address = '127.0.0.1';
+
+  const cached = await proxy.credentials();
+  assert.equal(cached.cookie, 'dsh-auth-test=cache-1');
+  assert.equal(requests.length, 1);
+
+  const probes = [proxy.credentials(true), proxy.credentials(true)];
+  const settled = probes.map(probe => probe.then(() => 'resolved', () => 'rejected'));
+  while (requests.length < 2) await delay(5);
+  assert.deepEqual(requests.slice(1), ['dsh-auth-test=cache-1'], 'concurrent probes share one new upstream request');
+
+  const ordinary = await Promise.race([
+    proxy.credentials(),
+    delay(250).then(() => { throw new Error('ordinary traffic waited for the probe'); }),
+  ]);
+  assert.equal(ordinary.cookie, cached.cookie, 'ordinary traffic keeps the cached login while the probe runs');
+  assert.equal(requests.length, 2, 'ordinary traffic must not start another upstream login');
+  const pending = await Promise.race([...settled, delay(20).then(() => 'pending')]);
+  assert.equal(pending, 'pending', 'a fresh probe must never resolve from the credential cache');
+
+  held.shift().writeHead(503).end();
+  assert.deepEqual(await Promise.all(settled), ['rejected', 'rejected']);
+  const afterFailure = await proxy.credentials();
+  assert.equal(afterFailure.cookie, cached.cookie, 'a failed probe must leave the still-valid cache intact');
+  assert.equal(requests.length, 2, 'the retained cache must keep serving ordinary traffic without a new login');
+
+  const renewed = await proxy.credentials(true);
+  assert.equal(renewed.cookie, 'dsh-auth-test=cache-3');
+  assert.deepEqual(requests.slice(1), ['dsh-auth-test=cache-1', 'dsh-auth-test=cache-1'],
+    'successful probes renew the presented cookie; a failed probe leaves renewal unchanged');
+  assert.equal((await proxy.credentials()).cookie, 'dsh-auth-test=cache-3', 'a successful probe may renew the cache');
+  assert.equal(requests.length, 3);
+  assert.equal((await proxy.credentials(true)).cookie, 'dsh-auth-test=cache-4');
+  assert.equal(requests[3], 'dsh-auth-test=cache-3', 'the renewed login is presented to the next probe');
+});
+
+test('fresh and ordinary credentials fail closed without a valid cached login', async t => {
+  let online = false;
+  let requests = 0;
+  const upstream = await listen(t, (_req, res) => {
+    requests += 1;
+    if (!online) return res.writeHead(503).end();
+    res.writeHead(302, { 'set-cookie': 'dsh-auth-test=recovered; Path=/' }).end();
+  });
+  const proxy = new LocalWeb();
+  proxy.target = `http://127.0.0.1:${upstream}/login`;
+  const failed = await Promise.allSettled([proxy.credentials(), proxy.credentials(true)]);
+  assert.deepEqual(failed.map(result => result.status), ['rejected', 'rejected']);
+  assert.equal(requests, 1, 'an ordinary login and a probe join the same in-flight login when nothing is cached');
+  await assert.rejects(proxy.credentials(true));
+  assert.equal(requests, 2);
+  online = true;
+  assert.equal((await proxy.credentials()).cookie, 'dsh-auth-test=recovered');
+  assert.equal((await proxy.credentials(true)).cookie, 'dsh-auth-test=recovered');
+  assert.equal((await proxy.credentials()).cookie, 'dsh-auth-test=recovered');
+  assert.equal(requests, 4);
+});
+
+test('a probe result arriving after the target changes is discarded', async t => {
+  const heldA = [];
+  const cookiesB = [];
+  const upstreamA = await listen(t, (_req, res) => { heldA.push(res); });
+  const upstreamB = await listen(t, (req, res) => {
+    cookiesB.push(req.headers.cookie);
+    res.writeHead(302, { 'set-cookie': 'dsh-auth-test=target-b; Path=/' }).end();
+  });
+  const proxy = new LocalWeb();
+  proxy.target = `http://127.0.0.1:${upstreamA}/login`;
+  const oldProbe = proxy.credentials(true);
+  while (heldA.length === 0) await delay(5);
+  proxy.target = `http://127.0.0.1:${upstreamB}/login`;
+  heldA.shift().writeHead(302, { 'set-cookie': 'dsh-auth-test=stale-target-a; Path=/' }).end();
+  await assert.rejects(oldProbe, /DSH indisponível/);
+  assert.equal((await proxy.credentials()).cookie, 'dsh-auth-test=target-b');
+  assert.deepEqual(cookiesB, [undefined], 'stale target credentials must not seed renewal or the cache');
+  assert.equal((await proxy.credentials()).cookie, 'dsh-auth-test=target-b');
+  assert.equal(cookiesB.length, 1);
 });
 
 const attempt = '12345678-1234-4234-8234-1234567890ab';

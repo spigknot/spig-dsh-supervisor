@@ -510,8 +510,8 @@ function Test-DshBrowserHealth {
   try {
     $request = [Net.HttpWebRequest]::Create(("http://127.0.0.1:{0}/__dsh_health" -f $Port))
     $request.Method = 'GET'
-    $request.Timeout = 2500
-    $request.ReadWriteTimeout = 2500
+    $request.Timeout = 6000
+    $request.ReadWriteTimeout = 6000
     $request.AllowAutoRedirect = $false
     $request.Proxy = $null
     $response = $request.GetResponse()
@@ -535,6 +535,16 @@ function Test-DshBrowserHealth {
     return 'error'
   }
   finally { if ($response) { $response.Close() } }
+}
+
+function Test-HealthFailureUnhealthy([string]$Detail, [int]$ConsecutiveFailures, [double]$SequenceSeconds) {
+  # Busy loopback failures (probe timeout or upstream 503) can mean the host is
+  # only occupied: they need both the 3-check streak and a 90 s ceiling. Other
+  # failures keep the original three-consecutive-check rule.
+  if ($ConsecutiveFailures -lt 3) { return $false }
+  $managedBusy = (($Detail -match '(^|\s)managedLoopback=true(\s|$)') -and ($Detail -match '(^|\s)http=(timeout|http-503)(\s|$)'))
+  if ($managedBusy -and $SequenceSeconds -lt 90) { return $false }
+  return $true
 }
 
 function Get-OwnedBrowserHealth([int]$ProcessId) {
@@ -878,6 +888,8 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
   $startupGraceUntil = [DateTime]::UtcNow.AddSeconds(180)
   $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(3)
   $healthFailures = 0
+  $healthSequence = New-Object Diagnostics.Stopwatch
+  $script:LastHealthFailureSeconds = 0
   $pendingFingerprint = $null
   $lastCollisionDetail = ''
   $script:ChildWasReady = $false
@@ -890,6 +902,8 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
         if (-not $script:ChildWasReady) { Write-Log "verified browser readiness for pid $($proc.Id)" }
         $script:ChildWasReady = $true
         $healthFailures = 0
+        $healthSequence.Reset()
+        $script:LastHealthFailureSeconds = 0
         $lastCollisionDetail = ''
         if ($BootHash) {
           $checkpoint = Save-ProfileCheckpoint $profilePaths $BootHash 'verified-boot'
@@ -904,6 +918,8 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
         # alive: never count a collision as a crash and never checkpoint
         # without strict single ownership.
         $healthFailures = 0
+        $healthSequence.Reset()
+        $script:LastHealthFailureSeconds = 0
         if (-not $script:ChildWasReady) {
           Write-Log "verified browser readiness for pid $($proc.Id) despite non-loopback port collision: $script:LastHealthDetail"
         } elseif ($script:LastHealthDetail -ne $lastCollisionDetail) {
@@ -914,10 +930,15 @@ function Wait-ChildExit($proc, $initialFingerprint, [string]$BootHash) {
       } elseif ($health -eq 'unknown') {
         # An unavailable process/port inventory is not evidence of a crash.
         $healthFailures = 0
+        $healthSequence.Reset()
+        $script:LastHealthFailureSeconds = 0
       } elseif ([DateTime]::UtcNow -ge $startupGraceUntil) {
+        if ($healthFailures -eq 0) { $healthSequence.Restart() }
         $healthFailures++
-        Write-Log "browser health check failed ($healthFailures/3): $script:LastHealthDetail"
-        if ($healthFailures -ge 3) { return 'unhealthy' }
+        $sequenceSeconds = $healthSequence.Elapsed.TotalSeconds
+        $script:LastHealthFailureSeconds = [Math]::Round($sequenceSeconds, 1)
+        Write-Log "browser health check failed ($healthFailures/3): $script:LastHealthDetail (failure sequence $($script:LastHealthFailureSeconds)s)"
+        if (Test-HealthFailureUnhealthy $script:LastHealthDetail $healthFailures $sequenceSeconds) { return 'unhealthy' }
       }
       $nextHealthCheck = [DateTime]::UtcNow.AddSeconds(10)
     }
@@ -1030,7 +1051,7 @@ try {
         }
       }
     } elseif ($reason -eq 'unhealthy') {
-      Write-Log "tracked browser launcher pid $($existing.Id) failed three health checks; restarting its process tree."
+      Write-Log "tracked browser launcher pid $($existing.Id) failed three health checks; restarting its process tree. Failure sequence lasted $($script:LastHealthFailureSeconds)s."
       if (-not (Stop-ManagedInstance)) {
         $keepState = $true
         Write-Log "restart stop unconfirmed for pid $($existing.Id); keeping process state for re-verification."

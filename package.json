@@ -1,6 +1,6 @@
 {
   "name": "spig-dsh-supervisor",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Windows logon supervision, staged browser runtime and restart controls for DeepSeek Harness.",
   "license": "MIT",
   "type": "module",

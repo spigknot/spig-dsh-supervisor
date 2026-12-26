@@ -106,6 +106,8 @@ repeating the mutation, even if the button unmounts. A direct connection
 without this protocol uses `querySupervisor` to identify unmanaged mode.
 
 Both readiness endpoints perform a fresh upstream login or join one in progress;
-only ordinary traffic may rely on the five-minute credential cache. The panel
-and launcher require HTTP 200 and exactly the two bytes `ok`, without redirects.
-That proves local login availability, not recovery of a particular browser tab.
+only ordinary traffic may rely on the five-minute credential cache. A probe does
+not block ordinary traffic or discard a still-valid cached login when it fails,
+and a successful probe renews that cache. The panel and launcher require HTTP 200
+and exactly the two bytes `ok`, without redirects. That proves local login
+availability, not recovery of a particular browser tab.

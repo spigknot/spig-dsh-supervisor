@@ -190,6 +190,8 @@ export class LocalWeb {
     this.upstreamAuth = null;
     this.renewal = null;
     this.authUntil = 0;
+    this.pendingLogin = null;
+    this.authEpoch = 0;
   }
 
   state() {
@@ -210,7 +212,14 @@ export class LocalWeb {
   async open(url) {
     const ip = this.bindAddress;
     if (!ip) { this.close(); return { unavailable: 'Endereço local indisponível.' }; }
-    if (this.target !== url) { this.target = url; this.upstreamAuth = null; this.renewal = null; this.authUntil = 0; }
+    if (this.target !== url) {
+      this.target = url;
+      this.authEpoch += 1;
+      this.pendingLogin = null;
+      this.upstreamAuth = null;
+      this.renewal = null;
+      this.authUntil = 0;
+    }
     if (this.address === ip && this.server?.listening) return this.state();
     if (this.server) {
       this.close();
@@ -251,6 +260,8 @@ export class LocalWeb {
     this.server = null;
     this.address = null;
     this.target = null;
+    this.authEpoch += 1;
+    this.pendingLogin = null;
     this.upstreamAuth = null;
     this.renewal = null;
     this.authUntil = 0;
@@ -289,36 +300,43 @@ export class LocalWeb {
 
   async credentials(fresh = false) {
     if (!this.target) throw new Error('DSH indisponível');
-    // A probe can join an ongoing login, never a completed cached login.
-    if (this.pendingLogin && this.pendingLogin === this.upstreamAuth) return this.pendingLogin;
-    if (fresh || !this.upstreamAuth || this.authUntil <= Date.now()) {
-      this.authUntil = Date.now() + 5 * 60_000;
-      const login = new Promise((resolve, reject) => {
-        const url = new URL(this.target);
-        // A fresh request still proves readiness, but DSH 0.3 can renew the
-        // same device login instead of persisting a new one on every probe.
-        const headers = this.renewal?.host === url.host ? { cookie: this.renewal.cookie } : {};
-        const req = http.get(url, { headers, timeout: 5000, signal: AbortSignal.timeout(5000) }, res => {
-          res.resume();
-          const cookie = (res.headers['set-cookie'] || []).find(item => item.startsWith('dsh-auth-'));
-          if (!cookie || ![302, 303].includes(res.statusCode)) return reject(new Error('Login local indisponível'));
-          resolve({ port: url.port, host: url.host, cookie: cookie.split(';', 1)[0] });
-        });
-        req.on('timeout', () => req.destroy(new Error('Timeout')));
-        req.on('error', reject);
-      }).then(auth => {
-        if (this.upstreamAuth !== login) throw new Error('DSH indisponível');
-        this.renewal = auth;
-        return auth;
-      }).catch(error => {
-        if (this.upstreamAuth === login) this.upstreamAuth = null;
-        throw error;
-      }).finally(() => {
-        if (this.pendingLogin === login) this.pendingLogin = null;
+    const cached = this.upstreamAuth && this.authUntil > Date.now() ? this.upstreamAuth : null;
+    // Ordinary traffic keeps using a valid cached login while a probe runs.
+    if (!fresh && cached) return cached;
+    // A probe joins an ongoing login (a new request already in flight), never
+    // a completed cached login; repeated probes share that one promise.
+    if (this.pendingLogin) return this.pendingLogin;
+    return this.startLogin();
+  }
+
+  startLogin() {
+    const target = this.target;
+    const epoch = this.authEpoch;
+    const url = new URL(target);
+    // A fresh request still proves readiness, but DSH 0.3 can renew the
+    // same device login instead of persisting a new one on every probe.
+    const headers = this.renewal?.host === url.host ? { cookie: this.renewal.cookie } : {};
+    const login = new Promise((resolve, reject) => {
+      const req = http.get(url, { headers, timeout: 5000, signal: AbortSignal.timeout(5000) }, res => {
+        res.resume();
+        const cookie = (res.headers['set-cookie'] || []).find(item => item.startsWith('dsh-auth-'));
+        if (!cookie || ![302, 303].includes(res.statusCode)) return reject(new Error('Login local indisponível'));
+        resolve({ port: url.port, host: url.host, cookie: cookie.split(';', 1)[0] });
       });
-      this.pendingLogin = this.upstreamAuth = login;
-    }
-    return this.upstreamAuth;
+      req.on('timeout', () => req.destroy(new Error('Timeout')));
+      req.on('error', reject);
+    }).then(auth => {
+      // Discard a late result if the target, lifecycle or generation moved.
+      if (epoch !== this.authEpoch || this.target !== target) throw new Error('DSH indisponível');
+      this.renewal = auth;
+      this.upstreamAuth = auth;
+      this.authUntil = Date.now() + 5 * 60_000;
+      return auth;
+    }).finally(() => {
+      if (this.pendingLogin === login) this.pendingLogin = null;
+    });
+    this.pendingLogin = login;
+    return login;
   }
 
   upstreamHeaders(req, auth) {

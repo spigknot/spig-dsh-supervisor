@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -315,13 +315,22 @@ for (const action of ['-Install', '-Uninstall', '-statsu', '-Status -Start']) {
 
 const launcherSource = fileURLToPath(new URL('../autostart/dsh-autostart/dsh-web-launcher.ps1', import.meta.url));
 
-function runLauncherProbe(t, scenarioLines) {
+function runLauncherProbe(t, scenarioLines, { realHealth = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'spig-launcher-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = join(root, 'state');
   const runDir = join(state, 'run');
   mkdirSync(runDir, { recursive: true });
   const probe = join(root, 'probe.ps1');
+  const denied = [
+    'Test-DshBrowserHealth', 'Get-ProcessInfo', 'Write-Log', 'Find-PortOwner', 'Test-IsDshWebProcess',
+    'Test-IsBrowserWrapperProcess', 'Get-ProcessCommandLine', 'Start-DataNode', 'Resolve-DshBin',
+    'Get-DshInstallFingerprint', 'Start-SupervisorProcess', 'Get-SupervisorProcess', 'Test-CheckpointCaller',
+    'Write-ProcessRecord', 'Ensure-StateDirs', 'Get-SupervisorMutexName', 'Test-Paused', 'Set-Paused',
+    'Clear-Paused', 'Save-ProfileCheckpoint', 'Restore-ZeroedProfilePatch', 'Get-ProfilePatchSample',
+    'Invoke-TaskKillTree',
+  ];
+  if (realHealth) denied.splice(denied.indexOf('Test-DshBrowserHealth'), 1);
   const lines = [
     "$ErrorActionPreference = 'Stop'",
     '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
@@ -370,7 +379,7 @@ function runLauncherProbe(t, scenarioLines) {
     'function global:Test-Paused { return [bool]$global:FakePaused }',
     'function global:Save-ProfileCheckpoint { param($paths, $hashValue, $source) $global:CheckpointCalls++; return "unchanged" }',
     'function global:Get-DshInstallFingerprint { param($bin) return $null }',
-    '$denied = @("Test-DshBrowserHealth","Get-ProcessInfo","Write-Log","Find-PortOwner","Test-IsDshWebProcess","Test-IsBrowserWrapperProcess","Get-ProcessCommandLine","Start-DataNode","Resolve-DshBin","Get-DshInstallFingerprint","Start-SupervisorProcess","Get-SupervisorProcess","Test-CheckpointCaller","Write-ProcessRecord","Ensure-StateDirs","Get-SupervisorMutexName","Test-Paused","Set-Paused","Clear-Paused","Save-ProfileCheckpoint","Restore-ZeroedProfilePatch","Get-ProfilePatchSample","Invoke-TaskKillTree")',
+    `$denied = @(${denied.map(name => `'${name}'`).join(',')})`,
     '$tokens = $null; $parseErrors = $null',
     '$ast = [Management.Automation.Language.Parser]::ParseFile($global:LauncherPath, [ref]$tokens, [ref]$parseErrors)',
     "if ($parseErrors) { throw 'launcher parser error' }",
@@ -523,6 +532,92 @@ test('wait loop keeps a loopback-proven DSH on LAN collision without checkpointi
   assert.equal(strict.childWasReady, true);
   assert.equal(strict.checkpointCalls, 1);
   assert.match(strict.logs.join('\n'), /web profile checkpoint: unchanged/);
+});
+
+test('busy loopback probes tolerate 90 s while other health failures keep the 3-check rule', winOnly, t => {
+  const detail = (managed, http) =>
+    `result=not-ready owners=60332 listeners=60332:3080 managedLoopback=${managed} loopbackExclusive=true http=${http}`;
+  const cases = [
+    ['two failures never trigger', detail(true, 'timeout'), 2, 200, false],
+    ['busy timeout under 90 s', detail(true, 'timeout'), 3, 20, false],
+    ['busy timeout just under 90 s', detail(true, 'timeout'), 10, 89.9, false],
+    ['busy timeout stuck reaches 90 s', detail(true, 'timeout'), 10, 90, true],
+    ['busy http-503 under 90 s', detail(true, 'http-503'), 9, 80, false],
+    ['busy http-503 stuck reaches 90 s', detail(true, 'http-503'), 9, 90, true],
+    ['body-invalid keeps the 3-check rule', detail(true, 'body-invalid'), 3, 0, true],
+    ['error keeps the 3-check rule', detail(true, 'error'), 3, 0, true],
+    ['body-invalid with two failures waits', detail(true, 'body-invalid'), 2, 200, false],
+    ['no managed loopback keeps the 3-check rule', detail(false, 'timeout'), 3, 0, true],
+    ['port without managed process keeps the 3-check rule',
+      'result=not-ready owners=none listeners=none managedLoopback=false loopbackExclusive=false http=skipped', 3, 0, true],
+    ['other http status keeps the 3-check rule', detail(true, 'http-504'), 3, 0, true],
+  ];
+  const lines = [
+    `$cases = @(${cases.map(([, text, failures, seconds]) => `@{ d = ${q(text)}; n = ${failures}; s = ${seconds} }`).join(', ')})`,
+    '$out = @(foreach ($case in $cases) { [bool](Test-HealthFailureUnhealthy $case.d $case.n $case.s) })',
+    '@($out) | ConvertTo-Json -Compress',
+  ];
+  const { result } = runLauncherProbe(t, lines);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim()), cases.map(([, , , , expected]) => expected));
+});
+
+async function slowHealthServer(t, mode, delayMs) {
+  const script = [
+    "const http = require('node:http');",
+    `const mode = ${JSON.stringify(mode)}; const delay = ${delayMs};`,
+    'const server = http.createServer((req, res) => {',
+    "  if (mode === 'body') {",
+    "    res.writeHead(200, { 'content-type': 'text/plain' });",
+    '    res.flushHeaders();',
+    "    setTimeout(() => res.end('ok'), delay);",
+    '  } else {',
+    "    setTimeout(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok'); }, delay);",
+    '  }',
+    '});',
+    "server.listen(0, '127.0.0.1', () => process.stdout.write(String(server.address().port) + '\\n'));",
+  ].join('\n');
+  const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  t.after(() => new Promise(resolve => {
+    if (child.exitCode !== null) return resolve();
+    child.once('exit', resolve);
+    child.kill();
+  }));
+  let output = '';
+  await new Promise((resolve, reject) => {
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => { output += chunk; if (output.includes('\n')) resolve(); });
+    child.once('error', reject);
+    child.once('exit', code => { if (!output.includes('\n')) reject(new Error(`slow health fixture exited ${code}`)); });
+  });
+  return Number(output.trim());
+}
+
+test('browser health HTTP probe tolerates slow headers and a slow body within 6000 ms', winOnly, async t => {
+  for (const mode of ['headers', 'body']) {
+    const port = await slowHealthServer(t, mode, 3300);
+    const { result } = runLauncherProbe(t, [
+      `$Port = ${port}`,
+      '$r = Test-DshBrowserHealth',
+      '"RESULT=" + $r',
+    ], { realHealth: true });
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
+    assert.equal(result.stdout.trim(), 'RESULT=ok', mode);
+  }
+});
+
+test('Wait-ChildExit wires the pure busy tolerance with a monotonic sequence and the 180 s grace', () => {
+  const launcher = readFileSync(launcherSource, 'ascii');
+  const health = launcher.match(/function Test-DshBrowserHealth \{[\s\S]*?\r?\n\}/u)?.[0] ?? '';
+  assert.match(health, /Timeout = 6000/u);
+  assert.match(health, /ReadWriteTimeout = 6000/u);
+  const wait = launcher.slice(launcher.indexOf('function Wait-ChildExit'), launcher.indexOf('function Get-SupervisorMutexName'));
+  assert.match(wait, /AddSeconds\(180\)/u, 'startup grace must stay 180 seconds');
+  assert.match(wait, /Diagnostics\.Stopwatch/u);
+  assert.match(wait, /healthSequence\.Elapsed/u);
+  assert.match(wait, /Test-HealthFailureUnhealthy/u);
+  assert.match(wait, /health check failed \(\$healthFailures\/3/u);
+  assert.match(wait, /LastHealthFailureSeconds/u);
 });
 
 function stopScenario(t, stubborn, opts = {}) {
