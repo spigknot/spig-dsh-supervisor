@@ -25,7 +25,7 @@ spig-dsh-supervisor/
 ├── autostart/                    # Immutable staged bundle (SHA-256 synced)
 │   ├── dsh-navegador.mjs         # Wrapper: internal DSH + proxy on :3080
 │   ├── local-web-proxy.mjs       # Loopback / LAN+Tailscale bridge, no login
-│   ├── dsh-picker-browse.patch.yml # In-app directory picker (session 0 fix)
+│   ├── dsh-picker-browse.patch.yml # Empty compatibility entry; the 0.3 picker is adaptive
 │   └── dsh-autostart/            # Supervisor PS1/CMD executed by the task
 ├── ops/
 │   ├── split-cutover.ps1         # One-shot Toolkit → Supervisor handoff worker

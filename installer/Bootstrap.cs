@@ -20,7 +20,8 @@ internal static class Bootstrap {
     }
     internal static bool Supported(string text) {
         Version v;
-        return Version.TryParse(text.Trim().TrimStart('v'), out v) && v >= new Version(22, 15, 0);
+        return Version.TryParse(text.Trim().TrimStart('v'), out v) && v.Build >= 0 && v.Revision < 0
+            && ((v.Major == 24 && v >= new Version(24, 22, 3)) || v >= new Version(26, 13, 1));
     }
     internal static string Hash(string path) {
         using (var input = File.OpenRead(path)) using (var sha = SHA256.Create())
@@ -65,7 +66,7 @@ internal static class Bootstrap {
     }
     internal static void Extract(string dir) {
         Directory.CreateDirectory(dir);
-        foreach (string name in new [] { "main.mjs", "windows.mjs", "setup.mjs", "spig-dsh-supervisor.tgz" }) {
+        foreach (string name in new [] { "main.mjs", "windows.mjs", "setup.mjs", "spig-dsh-supervisor.tgz", "spig-dsh-toolkit.tgz" }) {
             using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
             using (var output = new FileStream(Path.Combine(dir,name), FileMode.CreateNew, FileAccess.Write)) resource.CopyTo(output);
         }

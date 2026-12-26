@@ -31,7 +31,8 @@ function populate(profile, previous, names, manifest) {
     const archive = join(previous, name + '.tgz');
     writeFileSync(archive, 'fixture');
     manifest.dependencies[name] = 'file:' + archive.replaceAll('\\', '/');
-    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.0.0' : '2.4.0-rc.1' }));
+    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.0' : '2.5.0-rc.1', engines:{dsh:'0.3.0-rc.5'} }));
+    if (name === 'spig-dsh-toolkit') writeFileSync(join(path,'subagent-presets.patch.yml'), 'fixture');
     for (const file of ['lib/index.js','lib/client.js','cordis.patch.yml','src/startup.js','src/store.js','src/client/restart-policy.js', 'autostart/dsh-navegador.mjs','autostart/dsh-autostart/install-supervisor.ps1','autostart/dsh-autostart/supervisor-control.ps1']) {
       mkdirSync(join(path, file, '..'), {recursive:true});
       writeFileSync(join(path, file), 'fixture');
@@ -50,6 +51,27 @@ test('reinstall after Desktop removal preserves Setup bundles, profile and Toolk
   assert.equal(readFileSync(join(profile,'cordis.patch.yml'),'utf8'),'keep this');
 });
 
+test('upgrade only stopped Setup-owned bundles and never reuse a 0.2 toolkit', async t => {
+  const { run } = await import('../installer/setup.mjs');
+  for (const active of [false, true]) {
+    const { io, profile, log, manifest } = previousSetup(t, ['spig-dsh-supervisor', 'spig-dsh-toolkit']);
+    const bundled = name => join(profile,'node_modules',name,'package.json');
+    for (const [name,version] of [['spig-dsh-supervisor','1.0.0'], ['spig-dsh-toolkit','2.4.0-rc.1']]) {
+      writeFileSync(bundled(name), JSON.stringify({name,version}));
+    }
+    if (active) {
+      io.check = async () => 'running';
+      await assert.rejects(run(io, { toolkit: true }), /Pare/);
+      assert.deepEqual(log, []);
+    } else {
+      await run(io, { toolkit: false });
+      assert.deepEqual(log, ['desktop','spig-dsh-supervisor','spig-dsh-toolkit','stage','lan-tailscale','open']);
+      assert.deepEqual(JSON.parse(readFileSync(join(profile,'package.json'))).dsh, manifest.dsh);
+      assert.equal(JSON.parse(readFileSync(bundled('spig-dsh-toolkit'))).version, '2.5.0-rc.1');
+    }
+  }
+});
+
 test('repair restores an incomplete managed Supervisor instead of executing a broken runtime', async t => {
   const {run} = await import('../installer/setup.mjs');
   const {io, profile, log, manifest} = previousSetup(t);
@@ -65,6 +87,18 @@ test('repair restores an incomplete managed Supervisor instead of executing a br
   if (existsSync(original)) rmSync(original);
   await run(io, {});
   assert.deepEqual(log,['desktop','spig-dsh-supervisor','stage','lan-tailscale','open']);
+});
+
+test('never downgrade future managed plugins or accept stale CLI results', async t => {
+  const { run } = await import('../installer/setup.mjs');
+  for (const version of ['9.9.9', '2.4.0-rc.1', undefined]) {
+    const {io, profile, log} = previousSetup(t, ['spig-dsh-supervisor','spig-dsh-toolkit']);
+    writeFileSync(join(profile,'node_modules','spig-dsh-toolkit','package.json'),
+      JSON.stringify({ name:'spig-dsh-toolkit', version, engines:{dsh:'0.3.0-rc.5'} }));
+    io.install = async names => log.push(...names);
+    await assert.rejects(run(io, {toolkit:true}), /spig-dsh-toolkit/);
+    assert.deepEqual(log, version === '9.9.9' ? [] : ['desktop','spig-dsh-toolkit']);
+  }
 });
 
 test('repair refuses a failed reinstall even when the old module directory still exists', async t => {
@@ -231,8 +265,10 @@ test('pin downloads by digest and refuse changed bytes or a different Desktop', 
   await acquire('https://example.org', dest, hash, fake);
   assert.equal(readFileSync(dest,'utf8'), 'abc');
   await assert.rejects(acquire('https://example.org', dest, '0'.repeat(64), fake), /SHA-256/);
-  assert.throws(() => desktopVersion('0.3.0-rc.4'), /0.2.2-rc.5/);
-  desktopVersion('0.2.2-rc.5');
+  for (const wrong of ['0.2.2-rc.5', '0.3.0-rc.4', '0.3.0-rc.6', '0.3.0']) {
+    assert.throws(() => desktopVersion(wrong), /0\.3\.0-rc\.5/);
+  }
+  desktopVersion('0.3.0-rc.5\r\n');
 });
 
 test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, and creates a non-destructive shortcut', async t => {
@@ -241,10 +277,12 @@ test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, a
   const calls = [];
   const desktop = join(dir,'DeepSeek Harness');
   const shortcut = join(dir,'DSH Web.url');
+  const archive = join(dir, 'spig-dsh-toolkit.tgz');
+  writeFileSync(archive, readFileSync('installer/vendor/spig-dsh-toolkit-2.5.0-rc.1.tgz'));
   const io = windows({ home:dir, packages:dir, desktop, shortcut,
     get: async (url, target, hash) => {
-      assert.match(url, /^https:\/\/(download.deepseek.com|codeload.github.com)\//);
-      assert.match(hash, /^[a-f0-9]{64}$/);
+      assert.equal(url, 'https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.5-win-x64.exe');
+      assert.equal(hash, '1120cc9f3b0f3e115605cce5405c8786edacf31c406aa578e9baac1e51c0b83e');
       writeFileSync(target, 'fake');
     },
     exec: async (file, args, opts) => {
@@ -252,7 +290,7 @@ test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, a
       if (args.includes('/S')) {
         mkdirSync(desktop); writeFileSync(join(desktop,'DeepSeek Harness.exe'),'');
       }
-      return '0.2.2-rc.5';
+      return '0.3.0-rc.5';
     },
   });
   await io.prepare();
@@ -263,6 +301,12 @@ test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, a
   assert.deepEqual(cli.args.slice(2,6), ['plugin','--profile','web','add']);
   assert.equal(cli.args.filter(x=>x.endsWith('.tgz')).length, 2);
   assert.equal(cli.opts.env.ELECTRON_RUN_AS_NODE, '1');
+  const count = calls.length;
+  writeFileSync(archive, 'changed');
+  await assert.rejects(io.install(['spig-dsh-toolkit']), /SHA-256/);
+  rmSync(archive);
+  await assert.rejects(io.install(['spig-dsh-toolkit']), /Toolkit/);
+  assert.equal(calls.length, count, 'do not invoke the CLI for missing or altered embedded bytes');
   await io.finish();
   assert.match(readFileSync(shortcut, 'utf8'), /URL=http:\/\/127.0.0.1:3080\//);
   writeFileSync(shortcut, 'custom');
@@ -333,6 +377,9 @@ test('standalone installer honors the actual packaged plugin contract', async ()
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const startup = await import('../src/startup.js');
   assert.equal(pkg.name, 'spig-dsh-supervisor');
+  assert.equal(pkg.version, '1.1.0');
+  assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
+  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-home-paths'], /0\.3\.0-rc\.5/);
   assert.equal(startup.DEFAULT_TASK_NAME, 'DSH Browser Supervisor');
   assert.equal(startup.DEFAULT_HEALTH_URL, 'http://127.0.0.1:3080/__dsh_health');
   assert.ok(!pkg.files.includes('installer'));

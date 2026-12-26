@@ -38,9 +38,9 @@ and [docs/CUTOVER.md](docs/CUTOVER.md).
 
 1. Execute o assistente na conta do Windows que usará o DSH. Requer internet. O EXE do projeto não tem assinatura digital; confira o SHA-256 antes de executar.
 2. A partir do Setup **1.1.0**, o instalador sempre configura **LAN + Tailscale**. Qualquer dispositivo que alcançar a porta 3080 poderá controlar o DSH sem senha. Use somente redes confiáveis e não encaminhe essa porta para a internet. O instalador não instala o Tailscale nem abre o firewall. Para acesso exclusivamente local, use a instalação manual abaixo.
-3. Marque o **Toolkit** se desejar. O assistente prepara o Node, o Desktop compatível, o plugin no perfil Web, o botão de reinício e a tarefa no **logon**. Ao concluir, use o atalho **DSH Web** ou `http://127.0.0.1:3080/`. Configure separadamente sua conta ou chave do provedor de IA.
+3. No Setup **1.5.0** o **Toolkit 2.5.0-rc.1** já vem incluído e marcado. Desmarque apenas se quiser uma instalação nova sem ele. O assistente prepara o Node, o Desktop **0.3.0-rc.5**, o Supervisor **1.1.0** no perfil Web, o botão de reinício e a tarefa no **logon**. Ao concluir, use o atalho **DSH Web** ou `http://127.0.0.1:3080/`. Configure separadamente sua conta ou chave do provedor de IA.
 
-**Reinstalação (Setup 1.1.1 ou superior):** se você desinstalou o Desktop, execute o Setup novamente na mesma conta do Windows. Ele reconhece a tarefa LAN + Tailscale da mesma instalação e reaproveita o perfil Web e os plugins instalados pelo Setup. Não apague `.dsh` nem exclua a tarefa manualmente. Desmarcar o Toolkit não remove uma instalação anterior. O Desktop compatível é `0.2.2-rc.5`; não fazemos downgrade nem substituímos instalações manuais. Veja [reinstalação e desinstalação](installer/README.md#reinstalação-e-desinstalação).
+**Reinstalação (Setup 1.1.1 ou superior):** se você desinstalou o Desktop, execute o Setup novamente na mesma conta do Windows. Ele reconhece a tarefa LAN + Tailscale da mesma instalação e reaproveita o perfil Web e os plugins instalados pelo Setup. Não apague `.dsh` nem exclua a tarefa manualmente. Desmarcar o Toolkit não remove uma instalação anterior. Este Setup requer `0.3.0-rc.5`. Se o Desktop for de outra versão, faça backup a frio e atualize-o pelo instalador oficial primeiro. Pare o Web antes de trocar pacotes. Não fazemos downgrade nem substituímos instalações manuais. Veja [reinstalação e desinstalação](installer/README.md#reinstalação-e-desinstalação).
 
 **Bandeja e desinstalação (Setup 1.2.0):** clique com o botão direito no ícone do DSH junto ao relógio (se necessário, abra os ícones ocultos). Use **Parar** ou **Reiniciar** com o Web ativo e **Iniciar** quando parado. Para remover, escolha **Configurações do Windows → Aplicativos instalados → DeepSeek Harness → Desinstalar**. Na instalação padrão por usuário, confirme **Sim** para encerrar o DSH e prosseguir ou **Não** para cancelar. Salve o trabalho antes. Abrir diretamente o desinstalador do fabricante não aciona essa confirmação.
 
@@ -48,7 +48,7 @@ and [docs/CUTOVER.md](docs/CUTOVER.md).
 
 ## Manual plugin installation — no Setup required
 
-1. Install [DeepSeek Harness Desktop](https://deepseek.com/download/) and [Node.js LTS](https://nodejs.org/) ≥ 22.15. Start `dsh web` and use the **Web** profile, not the separate Desktop profile.
+1. Install [DeepSeek Harness Desktop](https://deepseek.com/download/) 0.3.0-rc.5 and [Node.js LTS](https://nodejs.org/) 24.24.0. Start `dsh web` and use the **Web** profile, not the separate Desktop profile.
 2. In the Web sidebar open **Plugins → Add plugin**. Paste `https://github.com/spigknot/spig-dsh-supervisor/archive/refs/heads/main.tar.gz` or use an absolute local checkout path. Install and enable the bundle.
 3. Open **Settings → Supervisor**. Keep `loopback` unless you are on a trusted network and explicitly want `lan-tailscale` (the warning in Settings explains the exposure).
 4. Enable **Start DSH after Windows logon**.

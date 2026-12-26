@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SUPERVISOR_RPC_ENDPOINTS, SUPERVISOR_RPC_PREFIX, dispatchSupervisorRpc } from '../src/rpc.js';
+import {
+	SUPERVISOR_RPC_ENDPOINTS,
+	SUPERVISOR_RPC_PREFIX,
+	dispatchSupervisorRpc,
+	registerSupervisorRpc,
+} from '../src/rpc.js';
 
 function fakeDeps(overrides = {}) {
 	const store = {
@@ -130,4 +135,218 @@ test('every error response includes a record error.details matching DSH server-r
 	assertValidFailure(await dispatchSupervisorRpc(fakeDeps(), 'nope', {}), 'supervisor/not-found');
 	const conflicted = fakeDeps({ conflictCheck: () => ({ message: 'conflict' }) });
 	assertValidFailure(await dispatchSupervisorRpc(conflicted, 'restart', {}), 'supervisor/conflict');
+});
+
+const ROUTE_PAYLOADS = {
+	get: {},
+	update: { restartButton: true },
+	status: {},
+	setStartup: { enabled: true },
+	querySupervisor: {},
+	restart: {},
+};
+
+function routeRequest(endpoint, payload, { headers = {}, body, signal } = {}) {
+	const method = `${SUPERVISOR_RPC_PREFIX}${endpoint}`;
+	return new Request(`http://localhost/api/${method}`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', ...headers },
+		body: body ?? JSON.stringify({ type: 'client-request', rpcId: 'rpc-test', method, payload }),
+		...(signal ? { signal } : {}),
+	});
+}
+
+function browserOwnerPeer({ kind = 'owner', hub, device = { id: 'device-1', kind: 'browser' }, signal = true, customCtx } = {}) {
+	const controller = signal ? new AbortController() : undefined;
+	const peer = {
+		principal: { kind },
+		...(controller ? { signal: controller.signal } : {}),
+		ctx: customCtx,
+	};
+	const deviceHub = hub ?? { lookup(candidate) { return candidate === peer ? device : undefined; } };
+	if (!customCtx) peer.ctx = { get(name) { return name === 'deviceHub' ? deviceHub : undefined; } };
+	return { peer, controller, hub: deviceHub };
+}
+
+function routeFixture(connectionOverrides = {}) {
+	const calls = [];
+	const routes = new Map();
+	const disposers = [];
+	const store = {
+		state: { restartButton: false },
+		snapshot() { calls.push('store.snapshot'); return { ...this.state }; },
+		async update(patch) {
+			calls.push('store.update');
+			this.state = { restartButton: patch.restartButton === true };
+			return this.snapshot();
+		},
+	};
+	const startup = {
+		async getStatus() {
+			calls.push('startup.getStatus');
+			return { supported: true, available: true, installed: false, bindMode: null, taskState: 'Not installed', healthOk: false };
+		},
+		async setEnabled(enabled, opts) {
+			calls.push('startup.setEnabled');
+			return { supported: true, installed: enabled, bindMode: opts?.bindMode ?? null };
+		},
+		async querySupervisor() {
+			calls.push('startup.querySupervisor');
+			return { supported: true, managed: false, inManagedTree: false, reason: 'launcher-missing' };
+		},
+		async requestRestart(id) {
+			calls.push('startup.requestRestart');
+			return { mode: 'unmanaged' };
+		},
+	};
+	const deps = {
+		store,
+		startup,
+		conflictCheck: () => { calls.push('conflictCheck'); return null; },
+		getOwnership: async () => { calls.push('getOwnership'); return { ownership: 'clean', reason: null }; },
+	};
+	const connection = {
+		...connectionOverrides,
+		fetch: {
+			register(route) {
+				assert.equal(routes.has(route.path), false, `duplicate route ${route.path}`);
+				routes.set(route.path, route);
+				return () => routes.delete(route.path);
+			},
+		},
+	};
+	const connCtx = {
+		get(name) { return name === 'connection' ? connection : undefined; },
+		effect(run) {
+			const dispose = run();
+			if (typeof dispose === 'function') disposers.push(dispose);
+			return dispose;
+		},
+	};
+	const ctx = {
+		inject(names, apply) {
+			assert.deepEqual(names, ['connection']);
+			apply(connCtx);
+		},
+	};
+	registerSupervisorRpc(ctx, deps);
+	return {
+		calls,
+		routes,
+		deps,
+		connection,
+		fetch(endpoint, payload = ROUTE_PAYLOADS[endpoint], init) {
+			const method = `${SUPERVISOR_RPC_PREFIX}${endpoint}`;
+			const route = routes.get(`/api/${method}`);
+			assert.ok(route, `registered ${method}`);
+			return route.fetch(routeRequest(endpoint, payload, init));
+		},
+		dispose() { while (disposers.length) disposers.pop()(); },
+	};
+}
+
+test('all six rpc routes reject an unbound API owner before any supervisor effect', async () => {
+	const login = browserOwnerPeer();
+	const apiOwner = browserOwnerPeer({ hub: login.hub });
+	const fixture = routeFixture({ admit: () => ({ peer: apiOwner.peer }) });
+	for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
+		const response = await fixture.fetch(endpoint, ROUTE_PAYLOADS[endpoint]);
+		assert.equal(response.status, 403, `${endpoint} must reject an API owner without DeviceHub binding`);
+		assert.equal(await response.text(), 'forbidden');
+	}
+	assert.deepEqual(fixture.calls, []);
+	fixture.dispose();
+});
+
+test('all six rpc routes fail closed for missing, invalid, aborted or failing browser admission before effects', async () => {
+	const abortedRequest = new AbortController();
+	abortedRequest.abort();
+	const guest = browserOwnerPeer({ kind: 'guest' });
+	const abortedPeer = browserOwnerPeer();
+	abortedPeer.controller.abort();
+	const noSignal = browserOwnerPeer({ signal: false });
+	const throwingHub = { lookup() { throw new Error('hub unavailable'); } };
+	const throwingCtx = { get() { throw new Error('hub unavailable'); } };
+	const scenarios = [
+		['missing admit', {}],
+		['non-function admit', { admit: true }],
+		['admit throws', { admit() { throw new Error('auth unavailable'); } }],
+		['admission rejection', { admit: () => ({ rejection: 401 }) }],
+		['rejection with a bound peer', { admit: () => ({ rejection: 403, peer: browserOwnerPeer().peer }) }],
+		['admission without a peer', { admit: () => ({}) }],
+		['guest principal', { admit: () => ({ peer: guest.peer }) }],
+		['owner without DeviceHub lookup', { admit: () => ({ peer: browserOwnerPeer({ hub: { lookup: () => undefined } }).peer }) }],
+		['owner without DeviceHub service', { admit: () => ({ peer: browserOwnerPeer({ customCtx: { get: () => undefined } }).peer }) }],
+		['owner with invalid device kind', { admit: () => ({ peer: browserOwnerPeer({ device: { id: 'device-1', kind: 'radio' } }).peer }) }],
+		['owner with empty device id', { admit: () => ({ peer: browserOwnerPeer({ device: { id: '', kind: 'browser' } }).peer }) }],
+		['owner without a live signal', { admit: () => ({ peer: noSignal.peer }) }],
+		['aborted owner peer', { admit: () => ({ peer: abortedPeer.peer }) }],
+		['device lookup failure', { admit: () => ({ peer: browserOwnerPeer({ hub: throwingHub }).peer }) }],
+		['peer context failure', { admit: () => ({ peer: browserOwnerPeer({ customCtx: throwingCtx }).peer }) }],
+		['aborted request', { admit: () => ({ peer: browserOwnerPeer().peer }) }, { signal: abortedRequest.signal }],
+	];
+	for (const [name, connection, init] of scenarios) {
+		const fixture = routeFixture(connection);
+		for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
+			const response = await fixture.fetch(endpoint, ROUTE_PAYLOADS[endpoint], init);
+			assert.equal(response.status, 403, `${name}: ${endpoint} must be forbidden`);
+			assert.equal(await response.text(), 'forbidden');
+		}
+		assert.deepEqual(fixture.calls, [], `${name} must not consult store, startup, ownership or conflict check`);
+		fixture.dispose();
+	}
+});
+
+test('authorization precedes content-type, JSON validation and conflict checks', async () => {
+	const login = browserOwnerPeer();
+	const apiOwner = browserOwnerPeer({ hub: login.hub });
+	const fixture = routeFixture({ admit: () => ({ peer: apiOwner.peer }) });
+	for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
+		const response = await fixture.fetch(endpoint, ROUTE_PAYLOADS[endpoint], {
+			headers: { 'content-type': 'text/plain' },
+			body: 'not json',
+		});
+		assert.equal(response.status, 403, `${endpoint} must authorize before parsing the request`);
+	}
+	assert.deepEqual(fixture.calls, []);
+	fixture.dispose();
+});
+
+test('all six rpc routes dispatch for a live owner Peer bound in DeviceHub', async () => {
+	const expectedCall = {
+		get: 'store.snapshot',
+		update: 'store.update',
+		status: 'startup.getStatus',
+		setStartup: 'startup.setEnabled',
+		querySupervisor: 'startup.querySupervisor',
+		restart: 'startup.requestRestart',
+	};
+	for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
+		const login = browserOwnerPeer();
+		const fixture = routeFixture({ admit: () => ({ peer: login.peer }) });
+		const response = await fixture.fetch(endpoint, ROUTE_PAYLOADS[endpoint]);
+		assert.equal(response.status, 200, endpoint);
+		const body = await response.json();
+		assert.equal(body.type, 'server-response');
+		assert.equal(body.rpcId, 'rpc-test');
+		assert.equal(body.result.ok, true, endpoint);
+		assert.ok(fixture.calls.includes(expectedCall[endpoint]), `${endpoint}: ${fixture.calls.join(',')}`);
+		fixture.dispose();
+	}
+});
+
+test('trusted in-process browserPeer is accepted while an aborted one is rejected', async () => {
+	const trusted = browserOwnerPeer({ customCtx: { get: () => undefined } });
+	const accepted = routeFixture({ browserPeer: trusted.peer, admit: () => ({ peer: trusted.peer }) });
+	const response = await accepted.fetch('get', {});
+	assert.equal(response.status, 200);
+	assert.ok(accepted.calls.includes('store.snapshot'));
+	accepted.dispose();
+
+	trusted.controller.abort();
+	const rejected = routeFixture({ browserPeer: trusted.peer, admit: () => ({ peer: trusted.peer }) });
+	const denied = await rejected.fetch('get', {});
+	assert.equal(denied.status, 403);
+	assert.deepEqual(rejected.calls, []);
+	rejected.dispose();
 });

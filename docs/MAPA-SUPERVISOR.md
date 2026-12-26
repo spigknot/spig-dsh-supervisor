@@ -91,7 +91,7 @@ desinstala a tarefa de logon.
 | `classifyOwnership(input)` | `src/ownership.js` | Classificador **puro**: `transition` → `owned` → `legacy-staged` → `legacy-active` → `foreign` → `clean` → `unknown`. |
 | `collectOwnership(...)` | `src/ownership.js` | Coleta evidência: ação da tarefa (`-File`/`-StateDir`), manifest, donos da :3080 via netstat, PIDs **lidos** de `run/*.json` e lock de migração. **Os PIDs aqui são só inteiros parseados** (`defaultReadVerifiedPid`), sem checagem de creation-time — a verificação ±1 s existe no launcher/instalador, não neste coletor. **O "lock" é qualquer subdiretório em `migration/`**, inclusive transação já finalizada. Nunca passa `legacyEvidence` (só teste cobre `legacy-active`). Runners injetáveis (teste offline). |
 | `detectToolkitConflict(ctx)` | `src/ownership.js` | Bloqueia mutações quando um toolkit < 2.0.0 (sem `generalApiVersion: 2`) ainda está instalado. Nunca lança. |
-| `dispatchSupervisorRpc`, `registerSupervisorRpc`, `fetchRouteFor` | `src/rpc.js` | Seis rotas Fetch em `/api/spig-supervisor.<endpoint>`; exige `application/json`, envelope `client-request` e `method` exato. |
+| `dispatchSupervisorRpc`, `registerSupervisorRpc`, `fetchRouteFor` | `src/rpc.js` | Seis rotas Fetch em `/api/spig-supervisor.<endpoint>`; exige login proprietário vivo com vínculo no Device Hub, `application/json`, envelope `client-request` e `method` exato. |
 | `registerProfileCheckpoint(ctx, ...)` | `src/profile-checkpoint.js` | Escuta `app-boot/config-reload`, valida estágio canônico e manda **só o digest** ao launcher (`-CheckpointHash`), com debounce 400 ms e retry só em exit 75. |
 
 ## 3. Superfície RPC (host)
@@ -139,9 +139,9 @@ Imutável no pacote; copiado por SHA-256 para `$DSH_HOME/plugins/spig-dsh-superv
 
 | Arquivo | Papel | Comentário |
 |---|---|---|
-| `autostart/dsh-navegador.mjs` | Wrapper | Valida :3080 existente, resolve `bindMode`, spawna o DSH interno (`ELECTRON_RUN_AS_NODE=1`, porta efêmera, `--patch` do picker), sobe o proxy, faz trace em `run/boot-trace.log`, captura stdout do filho em `run/child-output.log` (120 linhas, tokens redigidos), descobre Tailscale a cada 15 s e cai para loopback após 8 falhas. |
-| `autostart/local-web-proxy.mjs` | Proxy :3080 (`LocalWeb`) + watchdog | Aceita origem HTTPS só do `tailscale serve` local (loopback + `x-forwarded-proto`), com nome conhecido e nunca pelo Funnel (`servedOverHttps`). Sem login: descobre e reaproveita o cookie `dsh-auth-*` do upstream (cache de 5 min para tráfego comum; as sondagens de saúde e de prontidão exigem login novo ou em andamento — SUP-02) e injeta `x-dsh-local: 1` nas respostas. Endpoints próprios: `/__dsh_health` (**fora** do allow-list de Host — `200 ok` só prova que o login responde), `/__dsh_restart_status` (`protocol`, `revision`, `generation`, `ready`), `/__dsh_reopen` (**409**, aba de cliente antigo — **sem nenhum consumidor no repo**, só compatibilidade). Filtro de peer/Origin/Host; `403` cross-origin; WebSocket por `upgrade()`. O `restartWatchdog(config)` vive no mesmo arquivo: injetado no `<head>` de toda navegação de documento com `_dsh_resume`, mostra card, reabre até 2× e expõe `window.__spigRestartReady` sem depender de React/bundle. |
-| `autostart/dsh-picker-browse.patch.yml` | Fix de sessão 0 | Desliga `directory-picker` nativo e insere o par `browse` (host + client). Passado só ao processo filho via `--patch`. |
+| `autostart/dsh-navegador.mjs` | Wrapper | Valida :3080 existente, resolve `bindMode`, spawna o DSH interno (`ELECTRON_RUN_AS_NODE=1`, porta efêmera, picker adaptativo sem overlay), sobe o proxy, faz trace em `run/boot-trace.log`, captura stdout do filho em `run/child-output.log` (120 linhas, tokens redigidos), descobre Tailscale a cada 15 s e cai para loopback após 8 falhas. |
+| `autostart/local-web-proxy.mjs` | Proxy :3080 (`LocalWeb`) + watchdog | Aceita origem HTTPS só do `tailscale serve` local (loopback + `x-forwarded-proto`), com nome conhecido e nunca pelo Funnel (`servedOverHttps`). Sem login: descobre e reaproveita o cookie `dsh-auth-*` do upstream (cache de 5 min para tráfego comum; as sondagens exigem uma requisição nova ou em andamento; reapresentam o cookie ao mesmo destino para renovar o vínculo, sem aceitar o cache como prova de saúde — SUP-02) e injeta `x-dsh-local: 1` nas respostas. Endpoints próprios: `/__dsh_health` (**fora** do allow-list de Host — `200 ok` só prova que o login responde), `/__dsh_restart_status` (`protocol`, `revision`, `generation`, `ready`), `/__dsh_reopen` (**409**, aba de cliente antigo — **sem nenhum consumidor no repo**, só compatibilidade). Filtro de peer/Origin/Host; `403` cross-origin; WebSocket por `upgrade()`. O `restartWatchdog(config)` vive no mesmo arquivo: injetado no `<head>` de toda navegação de documento com `_dsh_resume`, mostra card, reabre até 2× e expõe `window.__spigRestartReady` sem depender de React/bundle. |
+| `autostart/dsh-picker-browse.patch.yml` | Compatibilidade | Lista vazia preservada no inventário. Sem `--patch` e sem ampliar os hosts confiáveis; o seletor em loopback fica nativo no Windows. |
 | `autostart/dsh-autostart/dsh-web-launcher.ps1` | Supervisor persistente | Processo PowerShell que fica vivo: mutex único, adota instância verificada da porta, gate de perfil, spawn, health por posse do loopback IPv4 + HTTP 200 e corpo `ok`, carência 180 s, 3 falhas consecutivas → restart. Colisão só em endereços externos não autoriza restart nem checkpoint. Usa backoff 2 s→60 s, checkpoint no boot verificado. Ações: sem flag (supervisionar), `-Status`, `-Pause`, `-Stop`, `-Start`, `-Restart`, `-CheckpointHash`. **Código após `if ($ChildCmd)` (spawn direto `dsh web` + fingerprint de update) é inalcançável no fluxo atual**: `$ChildCmd` sempre recebe o node nas linhas 74–81, então o ramo customizado sempre retorna primeiro. Comportamento de update (`updated`/fingerprint/`Wait-ChildExit` com `initialFingerprint`) fica morto junto. Colisão externa tratada em §6 (SUP-01). |
 | `autostart/dsh-autostart/supervisor-control.ps1` | Dispatcher seguro | Uma única ação explícita (`-Status [-ProbeHealth]`, `-Start`, `-Pause`, `-Stop`, `-Restart`, `-Control`). Resolve o **par** staged+state, autofixa o home quando rodado do stage, verifica a tarefa canônica e prova que o shell está **fora** da árvore antes de Stop/Restart. |
 | `autostart/dsh-autostart/install-supervisor.ps1` | Instala/remove a tarefa | Só roda do stage canônico (exit 3). Cria tarefa `DSH Browser Supervisor` (Interactive/Limited, trigger AtLogOn, `RestartCount 999`, `IgnoreNew`), runner VBS oculto, shim `dsh`, atalho do painel, `config.json`; guarda migração cross-dir (exit 6/7) e neutraliza `iniciar-harness.vbs` legado. |
@@ -241,6 +241,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `test/check-map-inventory.test.mjs` | Deriva do inventário em fixture temporária: fonte órfã, fantasma, basename ambíguo, prosa, duplicata, erro de git, sanitização de `GIT_CONFIG_COUNT`, linha curta — não toca o índice real. |
 | `test/code-map.test.mjs` | Contrato do gate de rotas: tabela/IDs/links/destinos, marcadores e espelho do bloco, `--sync` (BOM/CRLF/preservação), CLI, R1 teto do `AGENTS.md`, R2 `.ignore`, R3 texto grande/guias aninhados/busca efetiva, R4 padrão obsoleto. |
 | `test/installer.test.mjs` | Bootstrap Windows com runner simulado, perfil Web temporário, integridade, controles de segurança e staging real. |
+| `test/dsh030-wrapper-compat.test.mjs` | Inicialização 0.3 sem overlay, picker adaptativo, renovação do login do proxy e contrato de impressão da URL. |
 
 ### 9.1. Instalador Windows separado do plugin
 
@@ -251,7 +252,8 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `installer/README.md` | Desenho, contrato de distribuição, build e release. |
 | `installer/VERSION` | SemVer independente do pacote do plugin. |
 | `installer/version.mjs` | Compara alterações do instalador ao último tag `setup-v*`, exige nova versão no CI. |
-| `installer/build.ps1` | Testes C#, npm pack, compilação e checksum. |
+| `installer/build.ps1` | Testes C#, npm pack, compilação com dois pacotes e checksum. |
+| `installer/vendor/spig-dsh-toolkit-2.5.0-rc.1.tgz` | Tarball npm do toolkit fixado por SHA-256 e incorporado ao Setup; não é parte do plugin Supervisor. |
 | `installer/Program.cs` | Entrada Windows e modos do assistente, bandeja e remoção. |
 | `installer/Integration.cs` | Registro por usuário, controle staged e chamada do desinstalador oficial. |
 | `installer/Tray.cs` | Ícone residente e ações conforme o estado do Web. |
@@ -277,6 +279,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 |---|---|
 | `docs/ARCHITECTURE.md` | Layout, runtime staged, semântica de restart, autoridade, cliente. |
 | `docs/CUTOVER.md` | Interface e rollback do handoff. |
+| `docs/dsh-030-windows.md` | Desenho da instalação 0.3 e limites da troca de um perfil manual. |
 | `docs/INCIDENTE-DSH-3080-2026-12-12.md` | Evidências das colisões de porta, reinícios e precauções para os testes do SIG-DSHA. |
 | `docs/PROFILE-RECOVERY.md` | Escopo, garantias e limitações do recovery do YAML web. |
 | `docs/RESTART-DIAGNOSTICS.md` | Critério de aceitação (1 clique, mesma aba, sem F5) e captura de falha. |

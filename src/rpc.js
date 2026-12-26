@@ -25,6 +25,36 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const BROWSER_OWNER_DEVICE_KINDS = new Set(["phone", "desktop", "browser", "unknown"]);
+
+/**
+ * DSH 0.3 admits each browser login as its own live Peer and binds that exact
+ * Peer in DeviceHub. API `/connect` owners also have principal owner, so the
+ * principal alone is not UI authority. Connection's browserPeer is only the
+ * trusted in-process owner; never infer authority from ids or headers.
+ */
+function isBrowserOwnerPeer(connection, peer) {
+  try {
+    if (peer?.principal?.kind !== "owner" || peer.signal?.aborted) return false;
+    if (peer === connection?.browserPeer) return true;
+    if (peer.signal?.aborted !== false) return false;
+    const device = peer.ctx?.get?.("deviceHub")?.lookup?.(peer);
+    return Boolean(device?.id) && BROWSER_OWNER_DEVICE_KINDS.has(device.kind);
+  } catch {
+    return false;
+  }
+}
+
+function admittedBrowserOwner(connection, request) {
+  try {
+    if (request?.signal?.aborted || typeof connection?.admit !== "function") return false;
+    const admission = connection.admit(request);
+    return admission?.rejection === undefined && isBrowserOwnerPeer(connection, admission?.peer);
+  } catch {
+    return false;
+  }
+}
+
 function rpcError(code, message, details = {}) {
   return {
     ok: false,
@@ -130,13 +160,18 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
   }
 }
 
-function fetchRouteFor(endpoint, deps) {
+function fetchRouteFor(endpoint, deps, connection) {
   const method = `${SUPERVISOR_RPC_PREFIX}${endpoint}`;
   return {
     path: `/api/${method}`,
     methods: ["POST"],
     requestBody: "buffered",
     fetch: async (request) => {
+      // The Fetch handler does not receive the admitted Peer. Re-admit these
+      // headers and require the live owner Peer bound by the browser login.
+      if (!admittedBrowserOwner(connection, request)) {
+        return new Response("forbidden", { status: 403 });
+      }
       if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
         return new Response("content type must be application/json", { status: 415 });
       }
@@ -173,7 +208,7 @@ export function registerSupervisorRpc(ctx, deps) {
     if (typeof register !== "function") return;
     for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
       connCtx.effect(
-        () => register(fetchRouteFor(endpoint, deps)),
+        () => register(fetchRouteFor(endpoint, deps, connection)),
         `spig-dsh-supervisor: /api/${SUPERVISOR_RPC_PREFIX}${endpoint} route`,
       );
     }

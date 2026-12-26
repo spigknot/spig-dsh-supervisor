@@ -69,6 +69,7 @@ const HARDENED = new Set([
 	'dsh-autostart/setup.cmd',
 	'dsh-autostart/supervisor-control.ps1',
 	'dsh-navegador.mjs',
+	'dsh-picker-browse.patch.yml',
 	'local-web-proxy.mjs',
 ]);
 
@@ -95,6 +96,8 @@ test('hardened files diverge only through the documented contracts', { skip: !ba
 	assert.match(wrapper, /tailnet-hosts\.json/);
 	assert.match(wrapper, /boot-trace\.log/);
 	assert.match(wrapper, /child-output\.log/);
+	assert.doesNotMatch(wrapper, /--patch|--trusted-host/);
+	assert.equal(readFileSync(join(ROOT, 'autostart', 'dsh-picker-browse.patch.yml'), 'utf8').trim(), '[]');
 
 	const proxy = readFileSync(join(ROOT, 'autostart', 'local-web-proxy.mjs'), 'utf8');
 	assert.match(proxy, /\/__dsh_health/);

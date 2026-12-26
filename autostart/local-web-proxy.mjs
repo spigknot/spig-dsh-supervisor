@@ -188,6 +188,7 @@ export class LocalWeb {
     this.address = null;
     this.target = null;
     this.upstreamAuth = null;
+    this.renewal = null;
     this.authUntil = 0;
   }
 
@@ -209,7 +210,7 @@ export class LocalWeb {
   async open(url) {
     const ip = this.bindAddress;
     if (!ip) { this.close(); return { unavailable: 'Endereço local indisponível.' }; }
-    if (this.target !== url) { this.target = url; this.upstreamAuth = null; this.authUntil = 0; }
+    if (this.target !== url) { this.target = url; this.upstreamAuth = null; this.renewal = null; this.authUntil = 0; }
     if (this.address === ip && this.server?.listening) return this.state();
     if (this.server) {
       this.close();
@@ -251,6 +252,7 @@ export class LocalWeb {
     this.address = null;
     this.target = null;
     this.upstreamAuth = null;
+    this.renewal = null;
     this.authUntil = 0;
     if (server) {
       server.close();
@@ -293,7 +295,10 @@ export class LocalWeb {
       this.authUntil = Date.now() + 5 * 60_000;
       const login = new Promise((resolve, reject) => {
         const url = new URL(this.target);
-        const req = http.get(url, { timeout: 5000, signal: AbortSignal.timeout(5000) }, res => {
+        // A fresh request still proves readiness, but DSH 0.3 can renew the
+        // same device login instead of persisting a new one on every probe.
+        const headers = this.renewal?.host === url.host ? { cookie: this.renewal.cookie } : {};
+        const req = http.get(url, { headers, timeout: 5000, signal: AbortSignal.timeout(5000) }, res => {
           res.resume();
           const cookie = (res.headers['set-cookie'] || []).find(item => item.startsWith('dsh-auth-'));
           if (!cookie || ![302, 303].includes(res.statusCode)) return reject(new Error('Login local indisponível'));
@@ -303,6 +308,7 @@ export class LocalWeb {
         req.on('error', reject);
       }).then(auth => {
         if (this.upstreamAuth !== login) throw new Error('DSH indisponível');
+        this.renewal = auth;
         return auth;
       }).catch(error => {
         if (this.upstreamAuth === login) this.upstreamAuth = null;

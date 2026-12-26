@@ -85,16 +85,16 @@ internal class Wizard : Form
 
         toolkitOption = new CheckBox();
         toolkitOption.Name = "toolkitOption";
-        toolkitOption.Text = "Instalar também o Spig DSH Toolkit";
+        toolkitOption.Text = "Instalar também o Spig DSH Toolkit 2.5.0-rc.1";
         toolkitOption.AutoSize = true;
-        toolkitOption.Checked = false;
+        toolkitOption.Checked = true;
         toolkitOption.Margin = new Padding(0, 2, 0, 2);
         toolkitOption.AccessibleName = "Instalar o Spig DSH Toolkit opcional";
         bodyFlow.Controls.Add(toolkitOption);
 
         bodyFlow.Controls.Add(MakeHeading("O que será preparado"));
         featuresLabel = MakeLabel(
-            "• Baixa o DSH Desktop e o Node.js se necessário. Requer internet.\r\n" +
+            "• DSH Desktop 0.3.0-rc.5 e Node.js, se necessário. Requer internet.\r\n" +
             "• Inicia o DSH no logon e adiciona o controle na bandeja.\r\n" +
             "• Integra a parada à desinstalação padrão por usuário.\r\n" +
             "• Libera o acesso sem senha na porta 3080 pela LAN e pelo Tailscale.\r\n" +

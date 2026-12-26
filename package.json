@@ -1,11 +1,12 @@
 {
   "name": "spig-dsh-supervisor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Windows logon supervision, staged browser runtime and restart controls for DeepSeek Harness.",
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22.15.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.3.0-rc.5"
   },
   "icon": "./icon.svg",
   "main": "./lib/index.js",
@@ -67,6 +68,6 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1 || ^4.0.6-alpha.1",
-    "@deepseek-ai/dsh-home-paths": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0"
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.5"
   }
 }

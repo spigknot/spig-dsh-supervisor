@@ -6,11 +6,10 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
-const version = '0.2.2-rc.5';
+const version = '0.3.0-rc.5';
 const desktopUrl = `https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-${version}-win-x64.exe`;
-const desktopHash = '6482e4cab56c389c9dfa643a8e1dbc8c051d8e73944c6fca4a649234de4a5a2d';
-const toolkitUrl = 'https://codeload.github.com/spigknot/spig-dsh-toolkit/tar.gz/f6084cbaeebf0d3490b2a16e9768194a0152bf8c';
-const toolkitHash = '83b67c19d8e0447ec1259655a520acef952b5f7bac9e22673a7ea90d5b63814c';
+const desktopHash = '1120cc9f3b0f3e115605cce5405c8786edacf31c406aa578e9baac1e51c0b83e';
+const toolkitHash = '6aef5f77d1dfe5f9f0b02a31b513c69214a4870ea7b939c008529b6c1359e264';
 
 export function desktopVersion(actual) {
   if (actual.trim() !== version) throw new Error(`Este instalador requer DSH ${version}. Não alteramos a versão instalada. Use a instalação manual ou um Setup compatível.`);
@@ -149,8 +148,13 @@ export function windows({ home, desktop, packages, exec, shortcut, get = acquire
     },
     async install(names) {
       if (names.includes('spig-dsh-toolkit')) {
-        report('Baixando e verificando o Spig DSH Toolkit…');
-        await get(toolkitUrl, join(packages, 'spig-dsh-toolkit.tgz'), toolkitHash);
+        report('Verificando o Spig DSH Toolkit incluído no instalador…');
+        const path = join(packages, 'spig-dsh-toolkit.tgz');
+        const hash = createHash('sha256');
+        try {
+          for await (const chunk of createReadStream(path)) hash.update(chunk);
+        } catch { throw new Error('Pacote do Toolkit ausente ou ilegível. Abra novamente o instalador.'); }
+        if (hash.digest('hex') !== toolkitHash) throw new Error('SHA-256 do Toolkit incorreto. Instalação interrompida.');
       }
       report('Preparando perfil Web e instalando plugins…');
       const archives = names.map(name => join(packages, name + '.tgz'));

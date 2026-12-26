@@ -24,7 +24,14 @@ function bundleState(io, profile, current, name) {
   }
   const pkg = readProfile(join(root, 'package.json'));
   if (pkg.name && pkg.name !== name) throw new Error(`Pacote inesperado no perfil Web: ${name}.`);
+  if ((name === supervisor && pkg.version === '1.0.0') || (name === toolkit && pkg.version === '2.4.0-rc.1')) return 'outdated';
+  const expected = name === supervisor ? '1.1.0' : '2.5.0-rc.1';
+  if (pkg.version && pkg.version !== expected) {
+    throw new Error(`Versão não reconhecida de ${name}. Não substituímos versões desconhecidas ou mais novas.`);
+  }
+  if (pkg.version !== expected || pkg.engines?.dsh !== '0.3.0-rc.5') return 'incomplete';
   const required = ['lib/index.js', 'lib/client.js', 'cordis.patch.yml'];
+  if (name === toolkit) required.push('subagent-presets.patch.yml');
   if (name === supervisor) {
     required.push('src/startup.js', 'src/store.js', 'src/client/restart-policy.js',
       'autostart/dsh-autostart/install-supervisor.ps1', 'autostart/dsh-autostart/supervisor-control.ps1',
@@ -42,6 +49,9 @@ export async function run(io, options) {
   const names = [supervisor];
   if (options.toolkit === true || states.get(toolkit) !== 'absent') names.push(toolkit);
   const missing = names.filter(name => states.get(name) !== 'installed');
+  if (task === 'running' && missing.length) {
+    throw new Error('Pare o DSH Web pela bandeja ou pelo DSH Control antes de trocar os plugins e execute o Setup novamente.');
+  }
   if (task === 'repair' || missing.length < names.length) io.report?.('Reinstalação detectada. Preservando o perfil Web e as preferências…');
   await io.prepare();
   if (missing.length) await io.install(missing);
@@ -51,7 +61,7 @@ export async function run(io, options) {
       throw new Error(`O DSH não ativou ${name} no perfil Web.`);
     }
   }
-  if (task === 'running' && !missing.includes(supervisor)) {
+  if (task === 'running') {
     io.report?.('O Supervisor já está em execução. Verificando o serviço sem reiniciá-lo…');
   } else {
     await io.stage();

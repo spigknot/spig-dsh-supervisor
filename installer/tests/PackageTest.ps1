@@ -15,13 +15,22 @@ $names = $assembly.GetManifestResourceNames()
 foreach ($file in @('main.mjs','setup.mjs','windows.mjs','spig-dsh-supervisor.tgz')) {
     if ($file -notin $names -or $assembly.GetManifestResourceStream($file).Length -lt 100) { throw "Missing payload: $file" }
 }
-if ($names.Count -ne 4) { throw 'Unexpected embedded files' }
+if ($names.Count -ne 5 -or 'spig-dsh-toolkit.tgz' -notin $names) { throw 'Expected both Supervisor and Toolkit in the Setup' }
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('spig-package-' + [guid]::NewGuid().ToString('N'))
 try {
     $flags = [Reflection.BindingFlags]'NonPublic, Static'
     $assembly.GetType('Bootstrap').GetMethod('Extract', $flags).Invoke($null, [object[]]@($dir.PSObject.BaseObject))
     foreach ($file in @('main.mjs','setup.mjs','windows.mjs')) {
         if ((Get-FileHash (Join-Path $dir $file)).Hash -ne (Get-FileHash (Join-Path $PSScriptRoot "..\$file")).Hash) { throw "Wrong embedded code: $file" }
+    }
+    $toolkit = Join-Path $dir 'spig-dsh-toolkit.tgz'
+    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne '6aef5f77d1dfe5f9f0b02a31b513c69214a4870ea7b939c008529b6c1359e264') { throw 'Incorrect embedded Toolkit' }
+    foreach ($pkg in @('spig-dsh-supervisor', 'spig-dsh-toolkit')) {
+        $manifest = tar.exe -xOf (Join-Path $dir "$pkg.tgz") package/package.json
+        if ($LASTEXITCODE) { throw "Cannot read embedded manifest: $pkg" }
+        $meta = ($manifest -join "`n") | ConvertFrom-Json
+        $expected = if ($pkg -eq 'spig-dsh-supervisor') { '1.1.0' } else { '2.5.0-rc.1' }
+        if ($meta.name -cne $pkg -or $meta.version -cne $expected -or $meta.engines.dsh -cne '0.3.0-rc.5') { throw "Wrong DSH compatibility or version: $pkg" }
     }
     $entries = tar.exe -tf (Join-Path $dir 'spig-dsh-supervisor.tgz')
     if ($LASTEXITCODE -or ($entries -match '^package/installer/')) { throw 'Invalid standalone plugin' }

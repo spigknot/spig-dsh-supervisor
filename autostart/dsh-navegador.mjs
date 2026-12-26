@@ -4,11 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LocalWeb } from './local-web-proxy.mjs';
 
-// O supervisor inicia este script como SYSTEM (sessao 0). Nessa sessao o
-// seletor nativo do Windows cria uma janela invisivel e o fluxo de "Add
-// workspace" fica travado. Um overlay --patch fixa o seletor interno (browse),
-// que abre a selecao de diretorio dentro do proprio app.
-const pickerPatch = fileURLToPath(new URL('./dsh-picker-browse.patch.yml', import.meta.url));
+// A tarefa roda na sessao interativa. No DSH 0.3 o seletor adaptativo ja faz
+// parte do bundle e escolhe o backend nativo no loopback do Windows.
 
 const userProfile = process.env.DSH_USER_PROFILE || process.env.USERPROFILE;
 const localAppData = process.env.DSH_LOCALAPPDATA || process.env.LOCALAPPDATA ||
@@ -153,7 +150,7 @@ function noteTailnetFailure() {
   }
 }
 const child = spawn(join(install, 'DeepSeek Harness.exe'), [
-  '--expose-internals', cli, 'web', '--patch', pickerPatch,
+  '--expose-internals', cli, 'web',
   '--host', '127.0.0.1', '--port', '0', '--no-open',
 ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true });
 const startup = setTimeout(() => fail('O DSH não informou o endereço inicial.'), 60000);
