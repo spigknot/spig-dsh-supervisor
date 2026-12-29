@@ -28,9 +28,9 @@ O workflow `.github/workflows/setup.yml` reage a essa tag e executa, em
 2. validação da versão contra as tags `setup-v*` já existentes;
 3. testes de instalação e contratos do Supervisor;
 4. `installer/build.ps1`, que compila o executável, gera o `.sha256` e verifica
-   o pacote;
-5. upload do EXE e do checksum como assets da release `setup-vX.Y.Z`;
-6. verificação pública do download e do hash antes de concluir.
+   o pacote, além de exportar o tarball avulso do plugin (`spig-dsh-supervisor-<versão>.tgz`) e seu `.sha256`;
+5. upload do EXE, do tarball do plugin e dos respectivos checksums como assets da release `setup-vX.Y.Z`;
+6. verificação pública do download e dos hashes antes de concluir.
 
 A automação não é executada pelo build local nem pelo instalador: ela vive no
 workflow e é disparada pela tag (ou por `workflow_dispatch`). Nenhuma tag é

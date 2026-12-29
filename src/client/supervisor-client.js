@@ -65,6 +65,34 @@ function createSupervisorClient(require) {
       restartInProgress: "Restart already in progress…",
       restartOfflineError: "DSH proxy/host appears offline and no restart was requested.",
       cancel: "Cancel",
+      versionsTitle: "Versions",
+      versionsRecheck: "Check again",
+      versionsChecking: "Checking for updates...",
+      versionsLatest: "Up to date",
+      versionsAvailable: "Update available: v{version}",
+      versionsPublished: "Published {date}",
+      versionsCheckedAt: "Checked at {time}",
+      versionsNewerCount: "{count} newer",
+      versionsCollapse: "Hide",
+      versionsInstalledTag: "Installed",
+      versionsPrereleaseTag: "Pre-release",
+      versionsViewRelease: "Release",
+      versionsFailedNetwork: "Could not reach GitHub",
+      versionsFailedRateLimit: "GitHub rate limit reached",
+      versionsFailedOther: "Update check failed",
+      versionsRetry: "Retry",
+      versionsSourceLabel: "Source: GitHub",
+      versionsInstall: "Install",
+      versionsInstalling: "Installing v{version}...",
+      versionsConfirmTitle: "Install v{version}?",
+      versionsConfirmBody: "Replace v{from} with v{to} from GitHub Releases. A DSH restart is recommended afterward so all changes take effect cleanly.",
+      versionsConfirmLinkWarning: "Current installation uses a local development link (link:). Installing will replace it with the published release package.",
+      versionsConfirmAction: "Confirm install",
+      versionsInstalledRebootTitle: "v{version} installed — restart DSH",
+      versionsInstalledRebootBody: "Restart DeepSeek Harness to ensure all supervisor and UI changes take full effect. Launcher updates also apply on the next logon or supervisor restart.",
+      versionsInstallFailed: "Failed to install v{version}",
+      versionsInstallRestored: "The previous version (v{from}) was restored.",
+      versionsNoTarball: "No .tgz attached",
     },
     "pt-BR": {
       nav: "Supervisor",
@@ -114,6 +142,34 @@ function createSupervisorClient(require) {
       restartInProgress: "Reinício já em andamento…",
       restartOfflineError: "O proxy/host do DSH parece offline e nenhum reinício foi pedido.",
       cancel: "Cancelar",
+      versionsTitle: "Versões",
+      versionsRecheck: "Verificar novamente",
+      versionsChecking: "Verificando atualizações...",
+      versionsLatest: "Atualizado",
+      versionsAvailable: "Atualização disponível: v{version}",
+      versionsPublished: "Publicado em {date}",
+      versionsCheckedAt: "Verificado às {time}",
+      versionsNewerCount: "{count} mais recente(s)",
+      versionsCollapse: "Ocultar",
+      versionsInstalledTag: "Instalada",
+      versionsPrereleaseTag: "Pré-lançamento",
+      versionsViewRelease: "Release",
+      versionsFailedNetwork: "Não foi possível conectar ao GitHub",
+      versionsFailedRateLimit: "Limite de requisições do GitHub atingido",
+      versionsFailedOther: "Falha ao verificar atualizações",
+      versionsRetry: "Tentar novamente",
+      versionsSourceLabel: "Fonte: GitHub",
+      versionsInstall: "Instalar",
+      versionsInstalling: "Instalando v{version}...",
+      versionsConfirmTitle: "Instalar v{version}?",
+      versionsConfirmBody: "Substituir v{from} por v{to} via GitHub Releases. É recomendado reiniciar o DSH após a instalação para garantir que tudo entre em vigor.",
+      versionsConfirmLinkWarning: "A instalação atual usa um link local de desenvolvimento (link:). Instalar vai substituí-lo pelo pacote publicado da release.",
+      versionsConfirmAction: "Confirmar instalação",
+      versionsInstalledRebootTitle: "v{version} instalada — reinicie o DSH",
+      versionsInstalledRebootBody: "Reinicie o DeepSeek Harness para garantir que todas as alterações do supervisor e da interface entrem em vigor. Alterações no launcher também aplicam no próximo logon ou reinício do supervisor.",
+      versionsInstallFailed: "Falha ao instalar v{version}",
+      versionsInstallRestored: "A versão anterior (v{from}) foi restaurada.",
+      versionsNoTarball: "Sem .tgz anexado",
     },
   };
 
@@ -826,6 +882,433 @@ function createSupervisorClient(require) {
     );
   }
 
+  function fmtTemplate(template, vars) {
+    return String(template).replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? String(vars[k]) : `{${k}}`));
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function formatDay(ts) {
+    if (typeof ts !== "number" || !Number.isFinite(ts)) return null;
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function formatTime(ts) {
+    if (typeof ts !== "number" || !Number.isFinite(ts)) return "--:--";
+    const d = new Date(ts);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function SpigSupervisorVersionsSection({ subject, controller, connection, t }) {
+    if (subject?.kind !== "bundle" || subject?.pkg?.name !== "spig-dsh-supervisor") return null;
+    const [state, setState] = useState({ phase: "idle", data: null });
+    const [expanded, setExpanded] = useState(false);
+    const [confirmEntry, setConfirmEntry] = useState(null);
+    const [installState, setInstallState] = useState({ phase: "idle", version: null, result: null, error: null });
+    const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
+    const [restartBusy, setRestartBusy] = useState(false);
+    const [restartPhase, setRestartPhase] = useState("");
+    const [restartError, setRestartError] = useState(null);
+    const [restartNote, setRestartNote] = useState(null);
+    const mountedRef = useRef(true);
+    const restartCancelRef = useRef(false);
+
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        restartCancelRef.current = true;
+      };
+    }, []);
+
+    const runCheck = useCallback(async (force) => {
+      setState((prev) => ({ phase: "checking", data: prev.data }));
+      try {
+        const data = await controller.checkVersions({ force });
+        if (mountedRef.current) setState({ phase: "done", data });
+      } catch (err) {
+        if (mountedRef.current) {
+          setState({
+            phase: "done",
+            data: {
+              status: "refused",
+              installed: subject.pkg?.version ?? "0.0.0",
+              checkedAt: Date.now(),
+              problem: "unknown",
+              reason: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+      }
+    }, [controller, subject.pkg?.version]);
+
+    useEffect(() => {
+      void runCheck(false);
+    }, [runCheck]);
+
+    const handleConfirmInstall = useCallback(async () => {
+      const target = confirmEntry;
+      if (!target || installState.phase === "installing") return;
+      setConfirmEntry(null);
+      setInstallState({ phase: "installing", version: target.version, result: null, error: null });
+      try {
+        const res = await controller.installVersion(target.version);
+        if (mountedRef.current) {
+          setInstallState({ phase: "done", version: target.version, result: res, error: null });
+          void runCheck(true);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setInstallState({
+            phase: "error",
+            version: target.version,
+            result: null,
+            error: {
+              message: err instanceof Error ? err.message : String(err),
+              restored: Boolean(err?.details?.restored),
+              from: err?.details?.from ?? state.data?.installed ?? subject.pkg?.version ?? "0.0.0",
+            },
+          });
+        }
+      }
+    }, [confirmEntry, controller, installState.phase, runCheck, state.data?.installed, subject.pkg?.version]);
+
+    const confirmRestart = useCallback(async () => {
+      restartCancelRef.current = false;
+      setRestartBusy(true);
+      setRestartError(null);
+      setRestartNote(null);
+      const runner = createRestartRunner({
+        connection, t,
+        onPhase: (p) => { if (!restartCancelRef.current) setRestartPhase(p); },
+        onError: (m) => { if (!restartCancelRef.current) setRestartError(m); },
+        onDone: ({ unmanaged, detail, alreadyUp }) => {
+          if (restartCancelRef.current) return;
+          if (alreadyUp) {
+            setRestartNote(t("restartAlreadyUp"));
+            setRestartBusy(false);
+            return;
+          }
+          if (unmanaged) {
+            setRestartNote(detail ? `${t("restartUnmanaged")} [${detail}]` : t("restartUnmanaged"));
+            setRestartBusy(false);
+            setTimeout(() => { if (!restartCancelRef.current) window.location.reload(); }, 2500);
+          }
+        },
+      });
+      await runner.run();
+      if (!restartCancelRef.current) setRestartBusy(false);
+    }, [connection, t]);
+
+    const checking = state.phase === "idle" || state.phase === "checking";
+    const installing = installState.phase === "installing";
+    const data = state.data;
+    const refused = !checking && data?.status === "refused" ? data : null;
+    const listed = !checking && data?.status === "listed" ? data : null;
+    const newer = listed?.versions ?? [];
+    const latest = newer[0] ?? null;
+    const pendingRestart = (installState.phase === "done" && installState.result)
+      ? installState.result
+      : (data?.pendingRestart ?? null);
+    const isLocalLink = data?.installKind === "link" || String(subject.pkg?.source ?? "").startsWith("link:");
+    const installedVersion = data?.installed ?? subject.pkg?.version ?? "0.0.0";
+
+    let dotColor = "var(--dsh-text-muted, #94a3b8)";
+    let summaryTitle = t("versionsChecking");
+    let summarySub = null;
+    if (installing) {
+      dotColor = "var(--dsh-accent, #38bdf8)";
+      summaryTitle = fmtTemplate(t("versionsInstalling"), { version: installState.version });
+      summarySub = t("versionsSourceLabel");
+    } else if (refused) {
+      dotColor = "#ef4444";
+      const key = refused.problem === "network"
+        ? "versionsFailedNetwork"
+        : refused.problem === "rate-limit"
+          ? "versionsFailedRateLimit"
+          : "versionsFailedOther";
+      summaryTitle = t(key);
+      summarySub = refused.reason || null;
+    } else if (listed && latest) {
+      dotColor = "var(--dsh-accent, #38bdf8)";
+      summaryTitle = fmtTemplate(t("versionsAvailable"), { version: latest.version });
+      const day = formatDay(latest.publishedAt);
+      summarySub = day ? fmtTemplate(t("versionsPublished"), { date: day }) : t("versionsSourceLabel");
+    } else if (listed) {
+      dotColor = "#22c55e";
+      summaryTitle = `${t("versionsLatest")} (v${listed.installed})`;
+      summarySub = `${fmtTemplate(t("versionsCheckedAt"), { time: formatTime(listed.checkedAt) })} · ${t("versionsSourceLabel")}`;
+    }
+
+    const installBtnStyle = (disabled) => ({
+      padding: "4px 10px",
+      borderRadius: "6px",
+      border: "1px solid var(--dsh-accent, #38bdf8)",
+      background: "var(--dsh-accent, #38bdf8)",
+      color: "#0f172a",
+      fontSize: "12px",
+      fontWeight: 600,
+      cursor: disabled ? "default" : "pointer",
+      opacity: disabled ? 0.55 : 1,
+      flexShrink: 0,
+    });
+
+    const outlineBtnStyle = (disabled) => ({
+      padding: "4px 10px",
+      borderRadius: "6px",
+      border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
+      background: "transparent",
+      color: "inherit",
+      fontSize: "12px",
+      cursor: disabled ? "default" : "pointer",
+      opacity: disabled ? 0.6 : 1,
+      flexShrink: 0,
+    });
+
+    return h(
+      "section",
+      {
+        "data-spig-supervisor-versions": "",
+        style: { display: "flex", flexDirection: "column", gap: "10px", maxWidth: "760px", marginTop: "4px" },
+      },
+      h("style", null, "section[data-plugin-versions] ~ section[data-spig-supervisor-versions], section[data-plugin-versions] ~ * section[data-spig-supervisor-versions] { display: none; }"),
+      h(
+        "div",
+        { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
+        h("h4", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("versionsTitle")),
+        !refused && h(
+          "button",
+          {
+            type: "button",
+            disabled: checking || installing,
+            onClick: () => void runCheck(true),
+            style: outlineBtnStyle(checking || installing),
+          },
+          t("versionsRecheck"),
+        ),
+      ),
+      pendingRestart && h(
+        "div",
+        {
+          role: "status",
+          "data-spig-supervisor-reboot-notice": pendingRestart.to ?? "",
+          style: {
+            padding: "10px 14px",
+            borderRadius: "10px",
+            border: "1px solid rgba(245,158,11,0.45)",
+            background: "rgba(245,158,11,0.12)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            fontSize: "12px",
+          },
+        },
+        h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 } },
+          h("strong", { style: { fontSize: "13px" } }, fmtTemplate(t("versionsInstalledRebootTitle"), { version: pendingRestart.to })),
+          h("span", { style: { opacity: 0.9 } }, t("versionsInstalledRebootBody")),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            "data-spig-supervisor-reboot-btn": "1",
+            disabled: restartBusy,
+            onClick: () => { setRestartError(null); setRestartNote(null); setRestartPhase(""); setRestartConfirmOpen(true); },
+            style: {
+              padding: "6px 12px", borderRadius: "8px", fontSize: "12px", fontWeight: 600,
+              cursor: restartBusy ? "wait" : "pointer", border: "1px solid transparent",
+              background: RED, color: "#1b1c1f", flexShrink: 0,
+            },
+          },
+          t("restartNow"),
+        ),
+      ),
+      installState.phase === "error" && installState.error && h(
+        "div",
+        {
+          role: "alert",
+          "data-spig-supervisor-install-error": "",
+          style: {
+            padding: "10px 14px",
+            borderRadius: "10px",
+            border: "1px solid rgba(239,68,68,0.45)",
+            background: "rgba(239,68,68,0.1)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "4px",
+            fontSize: "12px",
+          },
+        },
+        h("strong", { style: { fontSize: "13px" } }, fmtTemplate(t("versionsInstallFailed"), { version: installState.version })),
+        h("span", null, installState.error.message),
+        installState.error.restored && h("span", { style: { opacity: 0.85 } }, fmtTemplate(t("versionsInstallRestored"), { from: installState.error.from })),
+      ),
+      h(
+        "div",
+        {
+          style: {
+            borderRadius: "10px",
+            border: "1px solid var(--dsh-border, rgba(148,163,184,0.22))",
+            background: "var(--dsh-surface, rgba(15,23,42,0.04))",
+            overflow: "hidden",
+          },
+        },
+        h(
+          "div",
+          {
+            role: "status",
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              padding: "12px 14px",
+            },
+          },
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
+            h("span", {
+              "aria-hidden": "true",
+              style: {
+                width: "8px",
+                height: "8px",
+                borderRadius: "50%",
+                background: dotColor,
+                flexShrink: 0,
+              },
+            }),
+            h(
+              "div",
+              { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
+              h("span", { style: { fontSize: "13px", fontWeight: 500 } }, summaryTitle),
+              summarySub && h("span", { style: { fontSize: "12px", opacity: 0.7 } }, summarySub),
+            ),
+          ),
+          refused
+            ? h("button", { type: "button", onClick: () => void runCheck(true), style: outlineBtnStyle(false) }, t("versionsRetry"))
+            : newer.length > 0 && h(
+              "span",
+              { style: { display: "inline-flex", alignItems: "center", gap: "8px", flexShrink: 0 } },
+              latest?.assetUrl && pendingRestart?.to !== latest.version && h(
+                "button",
+                {
+                  type: "button",
+                  "data-spig-supervisor-install-latest": latest.version,
+                  disabled: installing,
+                  onClick: () => setConfirmEntry(latest),
+                  style: installBtnStyle(installing),
+                },
+                t("versionsInstall"),
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  "aria-expanded": expanded,
+                  onClick: () => setExpanded((v) => !v),
+                  style: outlineBtnStyle(false),
+                },
+                expanded ? t("versionsCollapse") : fmtTemplate(t("versionsNewerCount"), { count: newer.length }),
+              ),
+            ),
+        ),
+        confirmEntry && !installing && h(
+          "div",
+          {
+            "data-spig-supervisor-install-confirm": confirmEntry.version,
+            style: {
+              padding: "10px 14px",
+              borderTop: "1px solid var(--dsh-border, rgba(148,163,184,0.16))",
+              background: "rgba(56,189,248,0.06)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+              fontSize: "12px",
+            },
+          },
+          h("strong", null, fmtTemplate(t("versionsConfirmTitle"), { version: confirmEntry.version })),
+          h("span", { style: { opacity: 0.85 } }, fmtTemplate(t("versionsConfirmBody"), { from: installedVersion, to: confirmEntry.version })),
+          isLocalLink && h("span", { style: { color: "#f59e0b" } }, t("versionsConfirmLinkWarning")),
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px" } },
+            h("button", { type: "button", onClick: () => setConfirmEntry(null), style: outlineBtnStyle(false) }, t("cancel")),
+            h("button", { type: "button", "data-spig-supervisor-install-confirm-btn": confirmEntry.version, onClick: () => void handleConfirmInstall(), style: installBtnStyle(false) }, t("versionsConfirmAction")),
+          ),
+        ),
+        expanded && listed && newer.length > 0 && h(
+          "ul",
+          {
+            style: {
+              listStyle: "none",
+              margin: 0,
+              padding: "0 14px 10px",
+              borderTop: "1px solid var(--dsh-border, rgba(148,163,184,0.16))",
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+            },
+          },
+          ...newer.map((entry) => h(
+            "li",
+            {
+              key: entry.version,
+              "data-spig-supervisor-version": entry.version,
+              style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", paddingTop: "8px", fontSize: "12px" },
+            },
+            h(
+              "span",
+              { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
+              h("strong", null, `v${entry.version}`),
+              entry.prerelease && h("span", { style: { fontSize: "11px", opacity: 0.75, padding: "1px 6px", borderRadius: "999px", border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))" } }, t("versionsPrereleaseTag")),
+            ),
+            h(
+              "span",
+              { style: { display: "inline-flex", alignItems: "center", gap: "10px" } },
+              formatDay(entry.publishedAt) && h("span", { style: { opacity: 0.65 } }, formatDay(entry.publishedAt)),
+              entry.url && h("a", { href: entry.url, target: "_blank", rel: "noreferrer", style: { color: "var(--dsh-accent, #38bdf8)", textDecoration: "none" } }, t("versionsViewRelease")),
+              entry.assetUrl
+                ? h(
+                  "button",
+                  {
+                    type: "button",
+                    "data-spig-supervisor-install-version": entry.version,
+                    disabled: installing || pendingRestart?.to === entry.version,
+                    onClick: () => setConfirmEntry(entry),
+                    style: installBtnStyle(installing || pendingRestart?.to === entry.version),
+                  },
+                  t("versionsInstall"),
+                )
+                : h("span", { style: { opacity: 0.55, fontSize: "11px" } }, t("versionsNoTarball")),
+            ),
+          )),
+          h(
+            "li",
+            {
+              key: `installed:${listed.installed}`,
+              style: { display: "flex", alignItems: "center", gap: "6px", paddingTop: "8px", fontSize: "12px", opacity: 0.75 },
+            },
+            h("span", null, `v${listed.installed}`),
+            h("span", { style: { fontSize: "11px", padding: "1px 6px", borderRadius: "999px", background: "rgba(148,163,184,0.16)" } }, t("versionsInstalledTag")),
+          ),
+        ),
+      ),
+      restartConfirmOpen && h(RestartConfirmModal, {
+        t, busy: restartBusy, phase: restartPhase, error: restartError, unmanagedNote: restartNote,
+        onNo: () => { if (!restartBusy) { restartCancelRef.current = true; setRestartConfirmOpen(false); setRestartError(null); setRestartNote(null); } },
+        onYes: confirmRestart,
+        onClose: () => { if (!restartBusy) { restartCancelRef.current = true; setRestartConfirmOpen(false); } },
+      }),
+    );
+  }
+
   function createSupervisorController(ctx, connection, t) {
     let settings = { restartButton: false };
     let statusCache = null;
@@ -909,6 +1392,23 @@ function createSupervisorClient(require) {
       return settings;
     };
 
+    const checkVersions = async ({ force = false } = {}) => {
+      const res = await connection.rpc.call("/api", "spig-supervisor.checkVersions", { force: Boolean(force) });
+      if (!res || !res.ok) throw new Error(res?.error?.message ?? "Failed to check versions");
+      return res.value;
+    };
+
+    const installVersion = async (version) => {
+      const res = await connection.rpc.call("/api", "spig-supervisor.installVersion", { version: String(version) });
+      if (!res || !res.ok) {
+        const err = new Error(res?.error?.message ?? "Failed to install version");
+        err.code = res?.error?.code;
+        err.details = res?.error?.details ?? {};
+        throw err;
+      }
+      return res.value;
+    };
+
     const disposeAll = () => {
       mountGeneration += 1;
       if (footerFork) {
@@ -926,6 +1426,8 @@ function createSupervisorClient(require) {
       refresh,
       refreshStatus,
       update,
+      checkVersions,
+      installVersion,
       disposeAll,
     };
     return api;
@@ -949,6 +1451,13 @@ function createSupervisorClient(require) {
       label: () => t("nav"),
       inject: () => ({ controller, connection, t }),
     }, SupervisorPage));
+
+    ctx.slots.inject("plugins.detail.section", () => ctx.slots.register({
+      name: "plugins.detail.section",
+      id: "spig-dsh-supervisor-versions",
+      order: 10,
+      inject: () => ({ controller, connection, t }),
+    }, SpigSupervisorVersionsSection));
 
     ctx.slots.inject("shell.overlay", () => ctx.slots.register({
       name: "shell.overlay", id: "spig-supervisor-restart-ready", inject: () => ({ connection }),

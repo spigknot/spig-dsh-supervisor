@@ -21,6 +21,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       tag: ${{ steps.select.outputs.tag }}
+      plugin_version: ${{ steps.select.outputs.plugin_version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,10 +45,12 @@ jobs:
             node installer/version.mjs
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pluginVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version.Trim()
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "plugin_version=$pluginVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Check staged runtime and installation contracts
-        run: node --test test/installer.test.mjs test/autostart-startup.test.mjs
+        run: node --test test/installer.test.mjs test/autostart-startup.test.mjs test/versions.test.mjs
 
       - name: Build and verify the EXE without running the installer
         shell: pwsh
@@ -61,6 +64,8 @@ jobs:
           path: |
             ${{ runner.temp }}/setup/Spig-DSH-Setup.exe
             ${{ runner.temp }}/setup/Spig-DSH-Setup.exe.sha256
+            ${{ runner.temp }}/setup/spig-dsh-supervisor-*.tgz
+            ${{ runner.temp }}/setup/spig-dsh-supervisor-*.tgz.sha256
           retention-days: 7
 
   release:
@@ -71,6 +76,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ needs.setup.outputs.tag }}
+      PLUGIN_VERSION: ${{ needs.setup.outputs.plugin_version }}
       REPOSITORY: ${{ github.repository }}
     steps:
       - name: Download the built Setup
@@ -84,10 +90,18 @@ jobs:
         run: |
           $exe = "$env:RUNNER_TEMP\release\Spig-DSH-Setup.exe"
           $sha = "$exe.sha256"
-          if (-not (Test-Path $exe) -or -not (Test-Path $sha)) { throw 'Missing built assets' }
+          $tgzName = "spig-dsh-supervisor-$env:PLUGIN_VERSION.tgz"
+          $tgz = "$env:RUNNER_TEMP\release\$tgzName"
+          $tgzSha = "$tgz.sha256"
+          foreach ($f in @($exe, $sha, $tgz, $tgzSha)) {
+            if (-not (Test-Path $f)) { throw "Missing built asset: $f" }
+          }
           $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $expected = (Get-Content $sha -Raw).Trim().Split()[0].ToLowerInvariant()
           if ($actual -ne $expected) { throw 'Built EXE checksum does not match .sha256' }
+          $actualTgz = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedTgz = (Get-Content $tgzSha -Raw).Trim().Split()[0].ToLowerInvariant()
+          if ($actualTgz -ne $expectedTgz) { throw 'Built plugin tarball checksum does not match .sha256' }
 
       - name: Publish the GitHub release for the tag
         shell: pwsh
@@ -97,18 +111,22 @@ jobs:
           $version = $env:TAG -replace '^setup-v', ''
           $exe = "$env:RUNNER_TEMP\release\Spig-DSH-Setup.exe"
           $sha = "$exe.sha256"
+          $tgzName = "spig-dsh-supervisor-$env:PLUGIN_VERSION.tgz"
+          $tgz = "$env:RUNNER_TEMP\release\$tgzName"
+          $tgzSha = "$tgz.sha256"
           $notes = @"
-          Instalador Windows x64 do Spig DSH Setup, versão $version.
+          Instalador Windows x64 do Spig DSH Setup, versão $version (inclui plugin Supervisor $env:PLUGIN_VERSION).
 
           - Configura o DSH no logon do Windows com acesso LAN + Tailscale na porta 3080, sem login no navegador.
-          - Inclui o Supervisor e integra a bandeja e a desinstalação assistida na instalação padrão por usuário.
+          - Inclui o Supervisor $env:PLUGIN_VERSION (com verificador de atualizações e botão Instalar em Plugins → Spig Supervisor) e integra a bandeja e a desinstalação assistida na instalação padrão por usuário.
+          - Inclui também o pacote avulso ``$tgzName`` (+ ``.sha256``) para instalação manual e atualização direta pelo DSH.
           - Opcionalmente instala o Spig DSH Toolkit.
 
           O executável não tem assinatura digital; confira o SHA-256. Para uso em redes confiáveis, sem encaminhar a porta 3080 para a internet.
 
           Guia: https://github.com/$env:REPOSITORY/blob/$env:TAG/installer/README.md
           "@
-          gh release create $env:TAG $exe $sha --repo $env:REPOSITORY --title "Spig DSH Setup $version — Windows x64" --notes $notes --latest --target $env:GITHUB_SHA
+          gh release create $env:TAG $exe $sha $tgz $tgzSha --repo $env:REPOSITORY --title "Spig DSH Setup $version (Plugin $env:PLUGIN_VERSION) — Windows x64" --notes $notes --latest --target $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $draft = gh release view $env:TAG --repo $env:REPOSITORY --json isDraft --jq '.isDraft'
           if ($LASTEXITCODE -ne 0 -or $draft -ne 'false') { throw 'Release was not published' }
@@ -119,14 +137,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $dir = "$env:RUNNER_TEMP\verify"
+          $tgzName = "spig-dsh-supervisor-$env:PLUGIN_VERSION.tgz"
           gh release download $env:TAG --repo $env:REPOSITORY --pattern 'Spig-DSH-Setup.exe' --dir $dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release download $env:TAG --repo $env:REPOSITORY --pattern 'Spig-DSH-Setup.exe.sha256' --dir $dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release download $env:TAG --repo $env:REPOSITORY --pattern $tgzName --dir $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release download $env:TAG --repo $env:REPOSITORY --pattern "$tgzName.sha256" --dir $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $expected = (Get-Content "$dir\Spig-DSH-Setup.exe.sha256" -Raw).Trim().Split()[0].ToLowerInvariant()
           $actual = (Get-FileHash "$dir\Spig-DSH-Setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw 'Public release checksum mismatch' }
+          $expectedTgz = (Get-Content "$dir\$tgzName.sha256" -Raw).Trim().Split()[0].ToLowerInvariant()
+          $actualTgz = (Get-FileHash "$dir\$tgzName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualTgz -ne $expectedTgz) { throw 'Public plugin tarball checksum mismatch' }
           $code = curl.exe -sSL -o NUL -w "%{http_code}" "https://github.com/$env:REPOSITORY/releases/download/$env:TAG/Spig-DSH-Setup.exe"
           if ($code -ne '200') { throw "Public download returned $code" }
+          $codeTgz = curl.exe -sSL -o NUL -w "%{http_code}" "https://github.com/$env:REPOSITORY/releases/download/$env:TAG/$tgzName"
+          if ($codeTgz -ne '200') { throw "Public plugin tarball download returned $codeTgz" }
           $latest = gh api "repos/$env:REPOSITORY/releases/latest" --jq '.tag_name'
           if ($LASTEXITCODE -ne 0 -or $latest -ne $env:TAG) { throw 'Release is not the latest published release' }

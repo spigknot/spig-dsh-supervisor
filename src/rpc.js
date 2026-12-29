@@ -3,6 +3,8 @@
  * Uses the exact same Fetch route envelope as DSH's `/api` channel so the
  * browser client can call `rpc.call('/api', 'spig-supervisor.status', {})`.
  */
+import { createVersionChecker, createVersionInstaller } from "./versions.js";
+
 export const SUPERVISOR_RPC_PREFIX = "spig-supervisor.";
 export const SUPERVISOR_RPC_ENDPOINTS = [
   "get",
@@ -11,6 +13,8 @@ export const SUPERVISOR_RPC_ENDPOINTS = [
   "setStartup",
   "querySupervisor",
   "restart",
+  "checkVersions",
+  "installVersion",
 ];
 
 function readEnvelope(body) {
@@ -82,7 +86,7 @@ function strictObject(payload) {
 export async function dispatchSupervisorRpc(deps, endpoint, payload) {
   try {
     const blocked = typeof deps?.conflictCheck === "function" ? deps.conflictCheck() : null;
-    if (blocked && endpoint !== "status" && endpoint !== "get" && endpoint !== "querySupervisor") {
+    if (blocked && endpoint !== "status" && endpoint !== "get" && endpoint !== "querySupervisor" && endpoint !== "checkVersions") {
       return rpcError("supervisor/conflict", blocked.message ?? "Supervised startup is managed by a conflicting plugin generation.");
     }
     switch (endpoint) {
@@ -152,6 +156,34 @@ export async function dispatchSupervisorRpc(deps, endpoint, payload) {
         const result = await deps.startup.requestRestart(id);
         return { ok: true, value: result };
       }
+      case "checkVersions": {
+        const body = strictObject(payload);
+        if (body === null) {
+          return rpcError("supervisor/bad-request", "checkVersions requires an object payload");
+        }
+        const checker = deps.versionChecker ?? createVersionChecker();
+        return { ok: true, value: await checker.check({ force: body.force === true }) };
+      }
+      case "installVersion": {
+        const body = strictObject(payload);
+        if (body === null || typeof body.version !== "string" || body.version.trim() === "") {
+          return rpcError("supervisor/bad-request", "installVersion requires { version: string }");
+        }
+        const installer = deps.versionInstaller;
+        if (!installer || typeof installer.install !== "function") {
+          return rpcError("supervisor/unavailable", "Version installer is unavailable.");
+        }
+        const outcome = await installer.install({ version: body.version.trim() });
+        if (!outcome?.ok) {
+          return rpcError("supervisor/install-failed", outcome?.message ?? "Installation failed.", {
+            code: outcome?.code ?? "install-failed",
+            restored: Boolean(outcome?.restored),
+            ...(outcome?.from ? { from: outcome.from } : {}),
+            ...(outcome?.to ? { to: outcome.to } : {}),
+          });
+        }
+        return { ok: true, value: outcome.value };
+      }
       default:
         return rpcError("supervisor/not-found", `unknown endpoint "${endpoint}"`);
     }
@@ -202,6 +234,15 @@ function fetchRouteFor(endpoint, deps, connection) {
 }
 
 export function registerSupervisorRpc(ctx, deps) {
+  const getPluginManager = deps.getPluginManager ?? (() => ctx?.get?.("pluginManager"));
+  const hasHmr = deps.hasHmr ?? (() => ctx?.get?.("hmr") !== undefined);
+  const versionChecker = deps.versionChecker ?? createVersionChecker({ getPluginManager });
+  const versionInstaller = deps.versionInstaller ?? createVersionInstaller({
+    versionChecker,
+    getPluginManager,
+    hasHmr,
+  });
+  const wiredDeps = { ...deps, versionChecker, versionInstaller };
   // DSH 0.3: connection.admit() reads the authentication service in this route's Cordis scope.
   ctx.inject(["connection", "connection.authentication"], (connCtx) => {
     const connection = connCtx.get("connection");
@@ -209,7 +250,7 @@ export function registerSupervisorRpc(ctx, deps) {
     if (typeof register !== "function") return;
     for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
       connCtx.effect(
-        () => register(fetchRouteFor(endpoint, deps, connection)),
+        () => register(fetchRouteFor(endpoint, wiredDeps, connection)),
         `spig-dsh-supervisor: /api/${SUPERVISOR_RPC_PREFIX}${endpoint} route`,
       );
     }

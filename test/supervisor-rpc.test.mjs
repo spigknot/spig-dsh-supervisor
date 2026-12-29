@@ -30,14 +30,24 @@ function fakeDeps(overrides = {}) {
 	return {
 		store,
 		startup,
+		versionChecker: {
+			async check({ force = false } = {}) {
+				return { status: 'listed', installed: '1.1.3', checkedAt: 1000, repo: 'spigknot/spig-dsh-supervisor', source: 'github', versions: [], force };
+			},
+		},
+		versionInstaller: {
+			async install({ version }) {
+				return { ok: true, value: { status: 'installed', from: '1.1.3', to: version, application: 'applied', rebootRequired: true } };
+			},
+		},
 		conflictCheck: () => null,
 		getOwnership: async () => ({ ownership: 'clean', reason: null }),
 		...overrides,
 	};
 }
 
-test('rpc surface exposes exactly the six supervisor endpoints', () => {
-	assert.deepEqual([...SUPERVISOR_RPC_ENDPOINTS].sort(), ['get', 'querySupervisor', 'restart', 'setStartup', 'status', 'update'].sort());
+test('rpc surface exposes exactly the eight supervisor endpoints', () => {
+	assert.deepEqual([...SUPERVISOR_RPC_ENDPOINTS].sort(), ['checkVersions', 'get', 'installVersion', 'querySupervisor', 'restart', 'setStartup', 'status', 'update'].sort());
 	assert.equal(SUPERVISOR_RPC_PREFIX, 'spig-supervisor.');
 });
 
@@ -109,9 +119,34 @@ test('conflict mode blocks mutations but keeps reads', async () => {
 	assert.equal((await dispatchSupervisorRpc(deps, 'update', { restartButton: true })).error.code, 'supervisor/conflict');
 	assert.equal((await dispatchSupervisorRpc(deps, 'setStartup', { enabled: false })).error.code, 'supervisor/conflict');
 	assert.equal((await dispatchSupervisorRpc(deps, 'restart', {})).error.code, 'supervisor/conflict');
+	assert.equal((await dispatchSupervisorRpc(deps, 'installVersion', { version: '1.1.4' })).error.code, 'supervisor/conflict');
 	assert.equal((await dispatchSupervisorRpc(deps, 'get', {})).ok, true);
 	assert.equal((await dispatchSupervisorRpc(deps, 'status', {})).ok, true);
 	assert.equal((await dispatchSupervisorRpc(deps, 'querySupervisor', {})).ok, true);
+	assert.equal((await dispatchSupervisorRpc(deps, 'checkVersions', {})).ok, true);
+});
+
+test('checkVersions and installVersion validate payloads and surface installer failures', async () => {
+	const deps = fakeDeps();
+	assert.equal((await dispatchSupervisorRpc(deps, 'checkVersions', 'bad')).error.code, 'supervisor/bad-request');
+	const checked = await dispatchSupervisorRpc(deps, 'checkVersions', { force: true });
+	assert.equal(checked.ok, true);
+	assert.equal(checked.value.force, true);
+
+	assert.equal((await dispatchSupervisorRpc(deps, 'installVersion', { version: '' })).error.code, 'supervisor/bad-request');
+	const installed = await dispatchSupervisorRpc(deps, 'installVersion', { version: '1.1.4' });
+	assert.equal(installed.ok, true);
+	assert.equal(installed.value.to, '1.1.4');
+
+	const failing = fakeDeps({
+		versionInstaller: {
+			async install() { return { ok: false, code: 'no-tarball-asset', message: 'missing tgz', restored: true, from: '1.1.3', to: '1.1.4' }; },
+		},
+	});
+	const failed = await dispatchSupervisorRpc(failing, 'installVersion', { version: '1.1.4' });
+	assert.equal(failed.ok, false);
+	assert.equal(failed.error.code, 'supervisor/install-failed');
+	assert.equal(failed.error.details.restored, true);
 });
 
 test('every error response includes a record error.details matching DSH server-response schema', async () => {
@@ -144,6 +179,8 @@ const ROUTE_PAYLOADS = {
 	setStartup: { enabled: true },
 	querySupervisor: {},
 	restart: {},
+	checkVersions: { force: false },
+	installVersion: { version: '1.1.4' },
 };
 
 function routeRequest(endpoint, payload, { headers = {}, body, signal } = {}) {
@@ -202,6 +239,18 @@ function routeFixture(connectionOverrides = {}) {
 	const deps = {
 		store,
 		startup,
+		versionChecker: {
+			async check() {
+				calls.push('versionChecker.check');
+				return { status: 'listed', installed: '1.1.3', checkedAt: 1000, repo: 'spigknot/spig-dsh-supervisor', source: 'github', versions: [] };
+			},
+		},
+		versionInstaller: {
+			async install({ version }) {
+				calls.push('versionInstaller.install');
+				return { ok: true, value: { status: 'installed', from: '1.1.3', to: version, application: 'applied', rebootRequired: true } };
+			},
+		},
 		conflictCheck: () => { calls.push('conflictCheck'); return null; },
 		getOwnership: async () => { calls.push('getOwnership'); return { ownership: 'clean', reason: null }; },
 	};
@@ -256,7 +305,7 @@ function routeFixture(connectionOverrides = {}) {
 	};
 }
 
-test('all six rpc routes reject an unbound API owner before any supervisor effect', async () => {
+test('all eight rpc routes reject an unbound API owner before any supervisor effect', async () => {
 	const login = browserOwnerPeer();
 	const apiOwner = browserOwnerPeer({ hub: login.hub });
 	const fixture = routeFixture({ admit: () => ({ peer: apiOwner.peer }) });
@@ -269,7 +318,7 @@ test('all six rpc routes reject an unbound API owner before any supervisor effec
 	fixture.dispose();
 });
 
-test('all six rpc routes fail closed for missing, invalid, aborted or failing browser admission before effects', async () => {
+test('all eight rpc routes fail closed for missing, invalid, aborted or failing browser admission before effects', async () => {
 	const abortedRequest = new AbortController();
 	abortedRequest.abort();
 	const guest = browserOwnerPeer({ kind: 'guest' });
@@ -323,7 +372,7 @@ test('authorization precedes content-type, JSON validation and conflict checks',
 	fixture.dispose();
 });
 
-test('all six rpc routes dispatch for a live owner Peer bound in DeviceHub', async () => {
+test('all eight rpc routes dispatch for a live owner Peer bound in DeviceHub', async () => {
 	const expectedCall = {
 		get: 'store.snapshot',
 		update: 'store.update',
@@ -331,6 +380,8 @@ test('all six rpc routes dispatch for a live owner Peer bound in DeviceHub', asy
 		setStartup: 'startup.setEnabled',
 		querySupervisor: 'startup.querySupervisor',
 		restart: 'startup.requestRestart',
+		checkVersions: 'versionChecker.check',
+		installVersion: 'versionInstaller.install',
 	};
 	for (const endpoint of SUPERVISOR_RPC_ENDPOINTS) {
 		const login = browserOwnerPeer();

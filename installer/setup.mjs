@@ -24,9 +24,9 @@ function bundleState(io, profile, current, name) {
   }
   const pkg = readProfile(join(root, 'package.json'));
   if (pkg.name && pkg.name !== name) throw new Error(`Pacote inesperado no perfil Web: ${name}.`);
-  const previous = name === supervisor ? ['1.0.0', '1.1.0', '1.1.1'] : ['2.4.0-rc.1', '2.5.0-rc.1', '2.5.0-rc.3'];
+  const previous = name === supervisor ? ['1.0.0', '1.1.0', '1.1.1', '1.1.2'] : ['2.4.0-rc.1', '2.5.0-rc.1', '2.5.0-rc.3'];
   if (previous.includes(pkg.version)) return 'outdated';
-  const expected = name === supervisor ? '1.1.2' : '2.5.0-rc.4';
+  const expected = name === supervisor ? '1.1.3' : '2.5.0-rc.4';
   if (pkg.version && pkg.version !== expected) {
     throw new Error(`Versão não reconhecida de ${name}. Não substituímos versões desconhecidas ou mais novas.`);
   }
@@ -34,7 +34,7 @@ function bundleState(io, profile, current, name) {
   const required = ['lib/index.js', 'lib/client.js', 'cordis.patch.yml'];
   if (name === toolkit) required.push('subagent-presets.patch.yml');
   if (name === supervisor) {
-    required.push('src/startup.js', 'src/store.js', 'src/client/restart-policy.js',
+    required.push('src/startup.js', 'src/store.js', 'src/versions.js', 'src/client/restart-policy.js',
       'autostart/dsh-autostart/install-supervisor.ps1', 'autostart/dsh-autostart/supervisor-control.ps1',
       'autostart/dsh-navegador.mjs', ...(pkg.files ?? []).filter(f => f.startsWith('autostart/')));
   }

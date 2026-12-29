@@ -31,9 +31,9 @@ function populate(profile, previous, names, manifest) {
     const archive = join(previous, name + '.tgz');
     writeFileSync(archive, 'fixture');
     manifest.dependencies[name] = 'file:' + archive.replaceAll('\\', '/');
-    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.2' : '2.5.0-rc.4', engines:{dsh:'0.3.0-rc.5'} }));
+    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.3' : '2.5.0-rc.4', engines:{dsh:'0.3.0-rc.5'} }));
     if (name === 'spig-dsh-toolkit') writeFileSync(join(path,'subagent-presets.patch.yml'), 'fixture');
-    for (const file of ['lib/index.js','lib/client.js','cordis.patch.yml','src/startup.js','src/store.js','src/client/restart-policy.js', 'autostart/dsh-navegador.mjs','autostart/dsh-autostart/install-supervisor.ps1','autostart/dsh-autostart/supervisor-control.ps1']) {
+    for (const file of ['lib/index.js','lib/client.js','cordis.patch.yml','src/startup.js','src/store.js','src/versions.js','src/client/restart-policy.js', 'autostart/dsh-navegador.mjs','autostart/dsh-autostart/install-supervisor.ps1','autostart/dsh-autostart/supervisor-control.ps1']) {
       mkdirSync(join(path, file, '..'), {recursive:true});
       writeFileSync(join(path, file), 'fixture');
     }
@@ -53,7 +53,7 @@ test('reinstall after Desktop removal preserves Setup bundles, profile and Toolk
 
 test('upgrade only stopped Setup-owned bundles from every released pair', async t => {
   const { run } = await import('../installer/setup.mjs');
-  for (const [oldSupervisor, oldToolkit] of [['1.0.0','2.4.0-rc.1'], ['1.1.0','2.5.0-rc.1'], ['1.1.1','2.5.0-rc.3']]) for (const active of [false, true]) {
+  for (const [oldSupervisor, oldToolkit] of [['1.0.0','2.4.0-rc.1'], ['1.1.0','2.5.0-rc.1'], ['1.1.1','2.5.0-rc.3'], ['1.1.2','2.5.0-rc.3']]) for (const active of [false, true]) {
     const { io, profile, log, manifest } = previousSetup(t, ['spig-dsh-supervisor', 'spig-dsh-toolkit']);
     const bundled = name => join(profile,'node_modules',name,'package.json');
     for (const [name,version] of [['spig-dsh-supervisor',oldSupervisor], ['spig-dsh-toolkit',oldToolkit]]) {
@@ -368,6 +368,7 @@ test('the Windows workflow builds and publishes the Setup when a setup-v tag arr
   assert.match(workflow, /installer\/build\.ps1/);
   assert.match(workflow, /gh release create/);
   assert.match(workflow, /Spig-DSH-Setup\.exe\.sha256/);
+  assert.match(workflow, /spig-dsh-supervisor-\*\.tgz/);
   assert.match(workflow, /releases\/download\/\$env:TAG/);
   assert.match(workflow, /curl\.exe -sSL -o NUL -w/);
   assert.match(readFileSync('UPDATE.md','utf8'), /setup-vX\.Y\.Z/);
@@ -377,7 +378,7 @@ test('standalone installer honors the actual packaged plugin contract', async ()
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const startup = await import('../src/startup.js');
   assert.equal(pkg.name, 'spig-dsh-supervisor');
-  assert.equal(pkg.version, '1.1.2');
+  assert.equal(pkg.version, '1.1.3');
   assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh-home-paths'], /0\.3\.0-rc\.5/);
   assert.equal(startup.DEFAULT_TASK_NAME, 'DSH Browser Supervisor');

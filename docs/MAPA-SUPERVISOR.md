@@ -91,7 +91,8 @@ desinstala a tarefa de logon.
 | `classifyOwnership(input)` | `src/ownership.js` | Classificador **puro**: `transition` → `owned` → `legacy-staged` → `legacy-active` → `foreign` → `clean` → `unknown`. |
 | `collectOwnership(...)` | `src/ownership.js` | Coleta evidência: ação da tarefa (`-File`/`-StateDir`), manifest, donos da :3080 via netstat, PIDs **lidos** de `run/*.json` e lock de migração. **Os PIDs aqui são só inteiros parseados** (`defaultReadVerifiedPid`), sem checagem de creation-time — a verificação ±1 s existe no launcher/instalador, não neste coletor. **O "lock" é qualquer subdiretório em `migration/`**, inclusive transação já finalizada. Nunca passa `legacyEvidence` (só teste cobre `legacy-active`). Runners injetáveis (teste offline). |
 | `detectToolkitConflict(ctx)` | `src/ownership.js` | Bloqueia mutações quando um toolkit < 2.0.0 (sem `generalApiVersion: 2`) ainda está instalado. Nunca lança. |
-| `dispatchSupervisorRpc`, `registerSupervisorRpc`, `fetchRouteFor` | `src/rpc.js` | Seis rotas Fetch em `/api/spig-supervisor.<endpoint>`; exige login proprietário vivo com vínculo no Device Hub, `application/json`, envelope `client-request` e `method` exato. |
+| `dispatchSupervisorRpc`, `registerSupervisorRpc`, `fetchRouteFor` | `src/rpc.js` | Oito rotas Fetch em `/api/spig-supervisor.<endpoint>` (incl. `checkVersions` e `installVersion`); exige login proprietário vivo com vínculo no Device Hub, `application/json`, envelope `client-request` e `method` exato. |
+| `createVersionChecker`, `createVersionInstaller`, `findReleaseTarball` | `src/versions.js` | Verifica releases do GitHub (`setup-v*` com `.tgz` do plugin e `plugin-v*`/`v*`), valida URL confiável, faz preflight e instala via `pluginManager` com rollback e aviso de reinício (`pendingRestart`). |
 | `registerProfileCheckpoint(ctx, ...)` | `src/profile-checkpoint.js` | Escuta `app-boot/config-reload`, valida estágio canônico e manda **só o digest** ao launcher (`-CheckpointHash`), com debounce 400 ms e retry só em exit 75. |
 
 ## 3. Superfície RPC (host)
@@ -104,6 +105,8 @@ desinstala a tarefa de logon.
 | `spig-supervisor.setStartup` | `{ enabled: boolean, bindMode?: 'loopback'\|'lan-tailscale' }` | Instala/remove a tarefa. Recusa trocar `bindMode` com a tarefa instalada (`supervisor/maintenance-required`). |
 | `spig-supervisor.querySupervisor` | — | Diagnóstico do launcher staged. O botão consulta `managed` em acesso direto sem protocolo do proxy. |
 | `spig-supervisor.restart` | `{ attemptId?: uuid }` | Reinício supervisionado; `attemptId` é só rastreio. |
+| `spig-supervisor.checkVersions` | `{ force?: boolean }` | Lista releases GitHub mais novas que a versão instalada do plugin + estado `pendingRestart`. |
+| `spig-supervisor.installVersion` | `{ version: string }` | Instala o `.tgz` oficial da release via `pluginManager` (com rollback e aviso de reinício). |
 
 Códigos de erro: `supervisor/bad-request`, `supervisor/conflict`, `supervisor/maintenance-required`, `supervisor/not-found`, `supervisor/error`, `gateway/bad-request`.
 **Modo diagnóstico:** com conflito de toolkit, `get`/`status`/`querySupervisor` continuam funcionando; só as mutações são bloqueadas (`rpc.js`).
@@ -116,7 +119,7 @@ Códigos de erro: `supervisor/bad-request`, `supervisor/conflict`, `supervisor/m
 |---|---|---|
 | `createSupervisorClient(require)` | `src/client/supervisor-client.js` | Fábrica do módulo; exporta `name`, `inject: [slots, connection, locale]`, `apply`, `mountSupervisor`, `createSupervisorClientController`, `createRestartRunner`, `SUPERVISOR_SETTINGS_NS` (usado em teste). |
 | `LOCALES` (en, pt-BR) | `src/client/supervisor-client.js` | Strings da UI embutidas no bundle (o `locale/*.json` só carrega metadados). |
-| `SupervisorPage` | `src/client/supervisor-client.js` | Página **Settings → Supervisor**: status, liga/desliga autostart, `bindMode` (travado se instalado), toggle do botão, **Restart now**, avisos de `outdated`/conflito. |
+| `SupervisorPage`, `SpigSupervisorVersionsSection` | `src/client/supervisor-client.js` | Página **Settings → Supervisor** e seção **Versões** em `Plugins → Spig Supervisor` (verificador GitHub, botão **Instalar** com confirmação, banner de reinício com **Reiniciar agora**). |
 | `RestartFooterButton` | `src/client/supervisor-client.js` | Botão vermelho ⟳ no slot `sidebar.footer.action` (id `spig-supervisor-restart`, `order: 10000`), montado/desmontado via fork Cordis conforme a preferência. |
 | `RestartConfirmModal` | `src/client/supervisor-client.js` | Modal acessível: foco em *Não*, Escape cancela, spinner + barra durante o trabalho. |
 | `createRestartRunner(...)` | `src/client/supervisor-client.js` | Coração do reinício no browser: preflight `GET /__dsh_restart_status` (exige `protocol === 1`), **um** RPC, espera geração nova, navega para `/?_dsh_resume=<id>.<gen>.0` preservando search/hash. Fora da :3080 sem `ready`, consulta `spig-supervisor.querySupervisor` e oferece recarga somente se `value.managed === false`. |
@@ -234,7 +237,8 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `test/autostart-startup.test.mjs` | Sync/allowlist/tamper — **reparo direto do staged adulterado com SHA-256 conferido** —, `-Status` sem escrita, instalador do checkout proibido, recuperação de supervisor, cooldown pós-recovery, S2 (LAN implícita, Remove escopado, shim sem paths), contrato HTTP do painel: só HTTP 200 com corpo exatamente `ok`, sem redirect (SUP-07). |
 | `test/client-lifecycle.test.mjs` | Exports, seção Settings, fork do rodapé monta/desmonta, sem DOM alheio. |
 | `test/bundle-parity-contract.test.mjs` | 13 arquivos na ordem canônica, paridade com baseline, APIs schemastery v3, digest estável, packlist. |
-| `test/supervisor-rpc.test.mjs` | Seis endpoints, validações, merge de ownership, modo conflito, envelope de erro. |
+| `test/supervisor-rpc.test.mjs` | Oito endpoints, validações, merge de ownership, modo conflito, envelope de erro. |
+| `test/versions.test.mjs` | SemVer, extração de `.tgz` em releases unificadas/avulsas, cache, preflight, `removeBundle` + `installBundle` com rollback e `pendingRestart`. |
 | `test/restart-browser.test.mjs` | Chromium real (opcional: `SPIG_RESTART_BROWSER` + `SPIG_RESTART_BROWSER_TMP`). |
 | `test/restart-runner.test.mjs` | RPC perdido não navega em cego; proxy desconhecido recusa; host direto via `querySupervisor` (SUP-08): `managed===false` libera recarga, `true`/`undefined` recusam sem novo RPC. |
 | `test/restart-return.test.mjs` | Protocolo HTTP identifica proxy e instala watchdog antes dos scripts do app; sondagens refazem login com cache quente e compartilham login em voo, descartando-o no fechamento (SUP-02). |

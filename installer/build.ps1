@@ -27,6 +27,9 @@ try {
     $pkg = ($pack -join "`n" | ConvertFrom-Json)[0]
     $archive = Join-Path $work $pkg.filename
     if ($pkg.name -ne 'spig-dsh-supervisor' -or ($pkg.files.path -match '^installer/') -or 'lib/client.js' -notin $pkg.files.path) { throw 'Incorrect plugin package' }
+    $pluginOut = Join-Path $dest $pkg.filename
+    Copy-Item -LiteralPath $archive -Destination $pluginOut -Force
+    ((Get-FileHash -LiteralPath $pluginOut).Hash.ToLowerInvariant() + '  ' + $pkg.filename) | Set-Content "$pluginOut.sha256" -Encoding ascii
     $info = Join-Path $work 'AssemblyInfo.cs'
     @"
 using System.Reflection;
@@ -44,7 +47,7 @@ using System.Reflection;
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     ((Get-FileHash $exe).Hash.ToLowerInvariant() + '  Spig-DSH-Setup.exe') | Set-Content "$exe.sha256" -Encoding ascii
     & .\installer\tests\PackageTest.ps1 -OutputDir $dest
-    Write-Output "Setup $version : $exe"
+    Write-Output "Setup $version + plugin $($pkg.version) : $exe | $pluginOut"
 } finally {
     Pop-Location
     if ((Split-Path $work -Leaf) -match '^spig-build-[a-f0-9]{32}$' -and (Split-Path $work -Parent) -eq [IO.Path]::GetTempPath().TrimEnd('\')) {
