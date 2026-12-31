@@ -245,6 +245,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `test/check-map-inventory.test.mjs` | Deriva do inventário em fixture temporária: fonte órfã, fantasma, basename ambíguo, prosa, duplicata, erro de git, sanitização de `GIT_CONFIG_COUNT`, linha curta — não toca o índice real. |
 | `test/code-map.test.mjs` | Contrato do gate de rotas: tabela/IDs/links/destinos, marcadores e espelho do bloco, `--sync` (BOM/CRLF/preservação), CLI, R1 teto do `AGENTS.md`, R2 `.ignore`, R3 texto grande/guias aninhados/busca efetiva, R4 padrão obsoleto. |
 | `test/installer.test.mjs` | Bootstrap Windows com runner simulado, perfil Web temporário, integridade, controles de segurança e staging real. |
+| `test/installer-toolkit.test.mjs` | Escolha do Toolkit com GitHub simulado: ordem SemVer, compatibilidade com o DSH, SHA-256, cópia embutida e proibição de downgrade. |
 | `test/dsh030-wrapper-compat.test.mjs` | Inicialização 0.3 sem overlay, picker adaptativo, renovação do login do proxy e contrato de impressão da URL. |
 
 ### 9.1. Instalador Windows separado do plugin
@@ -257,7 +258,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `installer/VERSION` | SemVer independente do pacote do plugin. |
 | `installer/version.mjs` | Compara alterações do instalador ao último tag `setup-v*`, exige nova versão no CI. |
 | `installer/build.ps1` | Testes C#, npm pack, compilação com dois pacotes e checksum. |
-| `installer/vendor/spig-dsh-toolkit-2.5.0-rc.4.tgz` | Tarball npm do toolkit fixado por SHA-256 e incorporado ao Setup; não é parte do plugin Supervisor. |
+| `installer/vendor/spig-dsh-toolkit-2.6.0-rc.11.tgz` | Cópia de reserva do toolkit, fixada por SHA-256 e incorporada ao Setup para quando o GitHub não responder; não é parte do plugin Supervisor. |
 | `installer/Program.cs` | Entrada Windows e modos do assistente, bandeja e remoção. |
 | `installer/Integration.cs` | Registro por usuário, controle staged e chamada do desinstalador oficial. |
 | `installer/Tray.cs` | Ícone residente e ações conforme o estado do Web. |
@@ -269,6 +270,7 @@ Todos usam `DSH_HOME` temporário e fakes de CIM/Agendador/rede; nunca tocam a t
 | `installer/Bootstrap.cs` | Node, recursos incorporados, execução e abertura da URL. |
 | `installer/main.mjs` | Entrada do Node e isolamento dos processos externos. |
 | `installer/setup.mjs` | Instalação e reparo: reconhece pacotes gerenciados do perfil Web, preserva preferências e valida o resultado. |
+| `installer/toolkit.mjs` | Busca no GitHub a release mais nova do Toolkit compatível com o DSH do Setup, confere o SHA-256 e recorre à cópia embutida. |
 | `installer/windows.mjs` | Downloads fixados, CLI Desktop, staging, identificação da tarefa e do dono da porta na reinstalação, saúde e atalho. |
 | `installer/tests/PackageTest.ps1` | Versão, hash, recursos e ponto de entrada do EXE. |
 | `installer/tests/BootstrapTest.cs` | Seleção do Node, hash e opções. |

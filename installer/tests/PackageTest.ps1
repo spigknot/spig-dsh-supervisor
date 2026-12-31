@@ -17,25 +17,25 @@ foreach ($type in @('Tray','Uninstall','Integration')) {
 }
 if ($assembly.EntryPoint.GetParameters().Count -ne 1) { throw 'Missing helper mode dispatch' }
 $names = $assembly.GetManifestResourceNames()
-foreach ($file in @('main.mjs','setup.mjs','windows.mjs','spig-dsh-supervisor.tgz')) {
+foreach ($file in @('main.mjs','setup.mjs','windows.mjs','toolkit.mjs','spig-dsh-supervisor.tgz')) {
     if ($file -notin $names -or $assembly.GetManifestResourceStream($file).Length -lt 100) { throw "Missing payload: $file" }
 }
-if ($names.Count -ne 5 -or 'spig-dsh-toolkit.tgz' -notin $names) { throw 'Expected both Supervisor and Toolkit in the Setup' }
+if ($names.Count -ne 6 -or 'spig-dsh-toolkit.tgz' -notin $names) { throw 'Expected both Supervisor and Toolkit in the Setup' }
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('spig-package-' + [guid]::NewGuid().ToString('N'))
 try {
     $flags = [Reflection.BindingFlags]'NonPublic, Static'
     $assembly.GetType('Bootstrap').GetMethod('Extract', $flags).Invoke($null, [object[]]@($dir.PSObject.BaseObject))
-    foreach ($file in @('main.mjs','setup.mjs','windows.mjs')) {
+    foreach ($file in @('main.mjs','setup.mjs','windows.mjs','toolkit.mjs')) {
         if ((Get-FileHash (Join-Path $dir $file)).Hash -ne (Get-FileHash (Join-Path $PSScriptRoot "..\$file")).Hash) { throw "Wrong embedded code: $file" }
     }
     $toolkit = Join-Path $dir 'spig-dsh-toolkit.tgz'
-    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne 'cdf2bac47d7cef8aaab4498f920f01e2e15aff89468f974301797e6cc2d539b5') { throw 'Incorrect embedded Toolkit' }
+    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne '81c24427bdc9e7408cc3b229ffce4f0aa3654e94d4335d095b6cd57d77dd8fb4') { throw 'Incorrect embedded Toolkit' }
     if ((Get-FileHash -LiteralPath (Join-Path $dir 'spig-dsh-supervisor.tgz')).Hash -ne (Get-FileHash -LiteralPath $pluginTgz).Hash) { throw 'Embedded Supervisor tarball differs from standalone release tarball' }
     foreach ($pkg in @('spig-dsh-supervisor', 'spig-dsh-toolkit')) {
         $manifest = tar.exe -xOf (Join-Path $dir "$pkg.tgz") package/package.json
         if ($LASTEXITCODE) { throw "Cannot read embedded manifest: $pkg" }
         $meta = ($manifest -join "`n") | ConvertFrom-Json
-        $expected = if ($pkg -eq 'spig-dsh-supervisor') { '1.1.3' } else { '2.5.0-rc.4' }
+        $expected = if ($pkg -eq 'spig-dsh-supervisor') { '1.1.3' } else { '2.6.0-rc.11' }
         if ($meta.name -cne $pkg -or $meta.version -cne $expected -or $meta.engines.dsh -cne '0.3.0-rc.5') { throw "Wrong DSH compatibility or version: $pkg" }
     }
     $entries = tar.exe -tf (Join-Path $dir 'spig-dsh-supervisor.tgz')

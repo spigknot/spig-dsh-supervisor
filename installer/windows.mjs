@@ -5,11 +5,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
+import { embedded, latestToolkit } from './toolkit.mjs';
 
 const version = '0.3.0-rc.5';
 const desktopUrl = `https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-${version}-win-x64.exe`;
 const desktopHash = '1120cc9f3b0f3e115605cce5405c8786edacf31c406aa578e9baac1e51c0b83e';
-const toolkitHash = 'cdf2bac47d7cef8aaab4498f920f01e2e15aff89468f974301797e6cc2d539b5';
 
 export function desktopVersion(actual) {
   if (actual.trim() !== version) throw new Error(`Este instalador requer DSH ${version}. Não alteramos a versão instalada. Use a instalação manual ou um Setup compatível.`);
@@ -101,7 +101,9 @@ if ($busy) {
 Write-Output 'repair'
 `;
 
-export function windows({ home, desktop, packages, exec, shortcut, get = acquire, report = () => {} }) {
+export function windows({ home, desktop, packages, exec, shortcut, get = acquire, download = fetch, report = () => {} }) {
+  const toolkitArchive = join(packages, 'spig-dsh-toolkit.tgz');
+  let toolkitHash = embedded.hash;
   const exe = join(desktop, 'DeepSeek Harness.exe');
   const cli = join(desktop, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
   const dsh = args => exec(exe, ['--expose-internals', cli, ...args], {
@@ -130,6 +132,12 @@ export function windows({ home, desktop, packages, exec, shortcut, get = acquire
   }
   return {
     home, desktop, packages, check, report,
+    // Replaces the embedded archive in this run's package directory when a newer one is verified.
+    async latestToolkit(installed, complete) {
+      const release = await latestToolkit({ installed, complete, dsh: version, target: toolkitArchive, download, report });
+      if (release) toolkitHash = release.hash;
+      return release;
+    },
     async prepare() {
       if (!existsSync(exe)) {
         report(`Baixando e verificando o DeepSeek Harness ${version}…`);
@@ -148,11 +156,10 @@ export function windows({ home, desktop, packages, exec, shortcut, get = acquire
     },
     async install(names) {
       if (names.includes('spig-dsh-toolkit')) {
-        report('Verificando o Spig DSH Toolkit incluído no instalador…');
-        const path = join(packages, 'spig-dsh-toolkit.tgz');
+        report('Verificando o pacote do Spig DSH Toolkit…');
         const hash = createHash('sha256');
         try {
-          for await (const chunk of createReadStream(path)) hash.update(chunk);
+          for await (const chunk of createReadStream(toolkitArchive)) hash.update(chunk);
         } catch { throw new Error('Pacote do Toolkit ausente ou ilegível. Abra novamente o instalador.'); }
         if (hash.digest('hex') !== toolkitHash) throw new Error('SHA-256 do Toolkit incorreto. Instalação interrompida.');
       }

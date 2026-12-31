@@ -39,10 +39,10 @@ using System.Reflection;
 [assembly: AssemblyFileVersion("$version.0")]
 [assembly: AssemblyInformationalVersion("$version")]
 "@ | Set-Content $info -Encoding ascii
-    $toolkit = Join-Path $PSScriptRoot 'vendor\spig-dsh-toolkit-2.5.0-rc.4.tgz'
-    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne 'cdf2bac47d7cef8aaab4498f920f01e2e15aff89468f974301797e6cc2d539b5') { throw 'Unexpected Toolkit archive' }
+    $toolkit = Join-Path $PSScriptRoot 'vendor\spig-dsh-toolkit-2.6.0-rc.11.tgz'
+    if ((Get-FileHash -LiteralPath $toolkit).Hash -ne '81c24427bdc9e7408cc3b229ffce4f0aa3654e94d4335d095b6cd57d77dd8fb4') { throw 'Unexpected Toolkit archive' }
     $resources = @("/resource:$archive,spig-dsh-supervisor.tgz", "/resource:$toolkit,spig-dsh-toolkit.tgz")
-    foreach ($file in @('main.mjs','setup.mjs','windows.mjs')) { $resources += "/resource:installer\$file,$file" }
+    foreach ($file in @('main.mjs','setup.mjs','windows.mjs','toolkit.mjs')) { $resources += "/resource:installer\$file,$file" }
     & $csc @common /target:winexe "/out:$exe" @resources $info installer\Program.cs installer\Bootstrap.cs installer\Wizard.cs installer\Integration.cs installer\Tray.cs installer\Uninstall.cs
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     ((Get-FileHash $exe).Hash.ToLowerInvariant() + '  Spig-DSH-Setup.exe') | Set-Content "$exe.sha256" -Encoding ascii

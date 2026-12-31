@@ -50,7 +50,7 @@ jobs:
           "plugin_version=$pluginVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Check staged runtime and installation contracts
-        run: node --test test/installer.test.mjs test/autostart-startup.test.mjs test/versions.test.mjs
+        run: node --test test/installer.test.mjs test/installer-toolkit.test.mjs test/autostart-startup.test.mjs test/versions.test.mjs
 
       - name: Build and verify the EXE without running the installer
         shell: pwsh
@@ -120,7 +120,7 @@ jobs:
           - Configura o DSH no logon do Windows com acesso LAN + Tailscale na porta 3080, sem login no navegador.
           - Inclui o Supervisor $env:PLUGIN_VERSION (com verificador de atualizações e botão Instalar em Plugins → Spig Supervisor) e integra a bandeja e a desinstalação assistida na instalação padrão por usuário.
           - Inclui também o pacote avulso ``$tgzName`` (+ ``.sha256``) para instalação manual e atualização direta pelo DSH.
-          - Opcionalmente instala o Spig DSH Toolkit.
+          - Opcionalmente instala o Spig DSH Toolkit mais recente do GitHub compatível com este Setup, com verificação de SHA-256.
 
           O executável não tem assinatura digital; confira o SHA-256. Para uso em redes confiáveis, sem encaminhar a porta 3080 para a internet.
 

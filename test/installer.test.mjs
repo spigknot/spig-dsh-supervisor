@@ -31,7 +31,8 @@ function populate(profile, previous, names, manifest) {
     const archive = join(previous, name + '.tgz');
     writeFileSync(archive, 'fixture');
     manifest.dependencies[name] = 'file:' + archive.replaceAll('\\', '/');
-    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.3' : '2.5.0-rc.4', engines:{dsh:'0.3.0-rc.5'} }));
+    writeFileSync(join(path,'package.json'), JSON.stringify({ name, version:name === 'spig-dsh-supervisor' ? '1.1.3' : '2.6.0-rc.11', engines:{dsh:'0.3.0-rc.5'},
+      ...(name === 'spig-dsh-toolkit' && { dsh:{bundle:{patch:['./cordis.patch.yml','./subagent-presets.patch.yml']}} }) }));
     if (name === 'spig-dsh-toolkit') writeFileSync(join(path,'subagent-presets.patch.yml'), 'fixture');
     for (const file of ['lib/index.js','lib/client.js','cordis.patch.yml','src/startup.js','src/store.js','src/versions.js','src/client/restart-policy.js', 'autostart/dsh-navegador.mjs','autostart/dsh-autostart/install-supervisor.ps1','autostart/dsh-autostart/supervisor-control.ps1']) {
       mkdirSync(join(path, file, '..'), {recursive:true});
@@ -67,7 +68,7 @@ test('upgrade only stopped Setup-owned bundles from every released pair', async 
       await run(io, { toolkit: false });
       assert.deepEqual(log, ['desktop','spig-dsh-supervisor','spig-dsh-toolkit','stage','lan-tailscale','open']);
       assert.deepEqual(JSON.parse(readFileSync(join(profile,'package.json'))).dsh, manifest.dsh);
-      assert.equal(JSON.parse(readFileSync(bundled('spig-dsh-toolkit'))).version, '2.5.0-rc.4');
+      assert.equal(JSON.parse(readFileSync(bundled('spig-dsh-toolkit'))).version, '2.6.0-rc.11');
     }
   }
 });
@@ -91,14 +92,122 @@ test('repair restores an incomplete managed Supervisor instead of executing a br
 
 test('never downgrade future managed plugins or accept stale CLI results', async t => {
   const { run } = await import('../installer/setup.mjs');
-  for (const version of ['9.9.9', '2.4.0-rc.1', undefined]) {
+  for (const version of ['2.4.0-rc.1', undefined]) {
     const {io, profile, log} = previousSetup(t, ['spig-dsh-supervisor','spig-dsh-toolkit']);
     writeFileSync(join(profile,'node_modules','spig-dsh-toolkit','package.json'),
       JSON.stringify({ name:'spig-dsh-toolkit', version, engines:{dsh:'0.3.0-rc.5'} }));
     io.install = async names => log.push(...names);
     await assert.rejects(run(io, {toolkit:true}), /spig-dsh-toolkit/);
-    assert.deepEqual(log, version === '9.9.9' ? [] : ['desktop','spig-dsh-toolkit']);
+    assert.deepEqual(log, ['desktop','spig-dsh-toolkit']);
   }
+  for (const [name, version, dsh] of [['spig-dsh-supervisor','9.9.9','0.4.0'], ['spig-dsh-supervisor','unknown','0.3.0-rc.5'], ['spig-dsh-toolkit','9.9.9','0.4.0']]) {
+    const {io, profile, log} = previousSetup(t, ['spig-dsh-supervisor','spig-dsh-toolkit']);
+    writeFileSync(join(profile,'node_modules',name,'package.json'), JSON.stringify({ name, version, engines:{dsh} }));
+    io.latestToolkit = async () => null;
+    await assert.rejects(run(io, {toolkit:true}), /mais novas/);
+    assert.deepEqual(log, []);
+  }
+});
+
+// Exact specs persisted by the real `dsh plugin add <release URL>` (0.3.0-rc.5).
+const releaseUrl = (name, version, tag = 'v' + version) =>
+  `https://github.com/spigknot/${name}/releases/download/${tag}/${name}-${version}.tgz`;
+
+function updatedInDsh(t, versions) {
+  const names = Object.keys(versions);
+  const f = previousSetup(t, names);
+  const meta = name => join(f.profile,'node_modules',name,'package.json');
+  for (const [name, version] of Object.entries(versions)) {
+    f.manifest.dependencies[name] = releaseUrl(name, version, name === 'spig-dsh-supervisor' ? 'setup-v1.5.3' : undefined);
+    writeFileSync(meta(name), JSON.stringify({ ...JSON.parse(readFileSync(meta(name))), version }));
+  }
+  const save = () => writeFileSync(join(f.profile,'package.json'), JSON.stringify(f.manifest));
+  save();
+  f.version = name => JSON.parse(readFileSync(meta(name))).version;
+  return { ...f, save };
+}
+
+test('plugins updated by the Install button in DSH are recognized, kept when current and updated when old', async t => {
+  const { run } = await import('../installer/setup.mjs');
+  const [supervisor, toolkit] = ['spig-dsh-supervisor', 'spig-dsh-toolkit'];
+
+  const current = updatedInDsh(t, { [supervisor]:'1.1.3', [toolkit]:'2.6.0-rc.11' });
+  current.io.latestToolkit = async (installed, complete) => {
+    assert.deepEqual([installed, complete], ['2.6.0-rc.11', true]);
+    return null;
+  };
+  await run(current.io, { toolkit:true });
+  assert.deepEqual(current.log, ['desktop','stage','lan-tailscale','open']);
+  assert.deepEqual(JSON.parse(readFileSync(join(current.profile,'package.json'))), current.manifest, 'the release source is preserved');
+
+  const newer = updatedInDsh(t, { [supervisor]:'1.2.0' });
+  await run(newer.io, {});
+  assert.deepEqual(newer.log, ['desktop','stage','lan-tailscale','open']);
+  assert.equal(newer.version(supervisor), '1.2.0', 'a newer Supervisor is not replaced by the bundled one');
+
+  const old = updatedInDsh(t, { [supervisor]:'1.1.2', [toolkit]:'2.6.0-rc.10' });
+  await run(old.io, { toolkit:true });
+  assert.deepEqual(old.log, ['desktop',supervisor,toolkit,'stage','lan-tailscale','open']);
+  assert.deepEqual([old.version(supervisor), old.version(toolkit)], ['1.1.3', '2.6.0-rc.11']);
+});
+
+test('a newer but damaged Supervisor and any other source or disabled bundle are still refused', async t => {
+  const { run } = await import('../installer/setup.mjs');
+  const name = 'spig-dsh-supervisor';
+  const damaged = updatedInDsh(t, { [name]:'1.2.0' });
+  rmSync(join(damaged.profile,'node_modules',name,'src/startup.js'));
+  await assert.rejects(run(damaged.io, {}), /mais novas/);
+  assert.deepEqual(damaged.log, []);
+
+  const good = releaseUrl(name, '1.1.3');
+  for (const spec of [
+    good.replace('spigknot','other'), good.replace('https:','http:'), good.replace('github.com','github.com.evil.example'),
+    good.replace('/releases/download/','/archive/'), good.replace('/v1.1.3/','/../'), good.replace('/v1.1.3/','/v1.1.3/x/'),
+    good + '?x=1', good.replace('-1.1.3.tgz','-custom.tgz'), releaseUrl('spig-dsh-toolkit','2.6.0'), 'link:D:/checkout', 'github:spigknot/' + name, '1.1.3',
+  ]) {
+    const f = updatedInDsh(t, { [name]:'1.1.3' });
+    f.manifest.dependencies[name] = spec;
+    f.save();
+    await assert.rejects(run(f.io, {}), /manual/, spec);
+    assert.deepEqual(f.log, []);
+  }
+  const disabled = updatedInDsh(t, { [name]:'1.1.3' });
+  disabled.manifest.dsh.profile.bundles = ['other-plugin'];
+  disabled.save();
+  await assert.rejects(run(disabled.io, {}), /desativado/);
+});
+
+test('checking the Toolkit updates a stopped install; unchecking keeps it; a running Web is never swapped', async t => {
+  const { run } = await import('../installer/setup.mjs');
+  const names = ['spig-dsh-supervisor','spig-dsh-toolkit'];
+  const outdated = () => {
+    const f = previousSetup(t, names);
+    const manifest = join(f.profile,'node_modules','spig-dsh-toolkit','package.json');
+    writeFileSync(manifest, readFileSync(manifest,'utf8').replace('2.6.0-rc.11','2.5.0-rc.3'));
+    f.version = () => JSON.parse(readFileSync(manifest)).version;
+    return f;
+  };
+  const updated = outdated();
+  await run(updated.io, { toolkit:true });
+  assert.deepEqual(updated.log, ['desktop','spig-dsh-toolkit','stage','lan-tailscale','open']);
+  assert.equal(updated.version(), '2.6.0-rc.11');
+
+  const kept = outdated();
+  kept.io.latestToolkit = async () => assert.fail('unchecked must not query GitHub');
+  await run(kept.io, { toolkit:false });
+  assert.deepEqual(kept.log, ['desktop','stage','lan-tailscale','open']);
+  assert.equal(kept.version(), '2.5.0-rc.3');
+
+  const running = outdated();
+  running.io.check = async () => 'running';
+  await assert.rejects(run(running.io, { toolkit:true }), /2\.6\.0-rc\.11.*Pare.*desmarque/);
+  assert.deepEqual(running.log, []);
+
+  const current = previousSetup(t, names);
+  current.io.check = async () => 'running';
+  current.io.latestToolkit = async () => null;
+  await run(current.io, { toolkit:true });
+  assert.deepEqual(current.log, ['desktop','open']);
 });
 
 test('repair refuses a failed reinstall even when the old module directory still exists', async t => {
@@ -278,7 +387,7 @@ test('clean PC downloads Desktop, passes both archives to the bundled Web CLI, a
   const desktop = join(dir,'DeepSeek Harness');
   const shortcut = join(dir,'DSH Web.url');
   const archive = join(dir, 'spig-dsh-toolkit.tgz');
-  writeFileSync(archive, readFileSync('installer/vendor/spig-dsh-toolkit-2.5.0-rc.4.tgz'));
+  writeFileSync(archive, readFileSync('installer/vendor/spig-dsh-toolkit-2.6.0-rc.11.tgz'));
   const io = windows({ home:dir, packages:dir, desktop, shortcut,
     get: async (url, target, hash) => {
       assert.equal(url, 'https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.5-win-x64.exe');
@@ -399,6 +508,7 @@ function fixture(t) {
     home: dir, desktop: join(dir, 'desktop'), packages: join(dir, 'packages', 'b'.repeat(32)),
     check: async () => { log.push('check'); return 'fresh'; },
     prepare: async () => log.push('desktop'),
+    latestToolkit: async () => ({ version:'2.6.0-rc.11' }),
     install: async names => {
       log.push(...names);
       mkdirSync(io.packages, {recursive:true});

@@ -66,7 +66,7 @@ internal static class Bootstrap {
     }
     internal static void Extract(string dir) {
         Directory.CreateDirectory(dir);
-        foreach (string name in new [] { "main.mjs", "windows.mjs", "setup.mjs", "spig-dsh-supervisor.tgz", "spig-dsh-toolkit.tgz" }) {
+        foreach (string name in new [] { "main.mjs", "windows.mjs", "setup.mjs", "toolkit.mjs", "spig-dsh-supervisor.tgz", "spig-dsh-toolkit.tgz" }) {
             using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
             using (var output = new FileStream(Path.Combine(dir,name), FileMode.CreateNew, FileAccess.Write)) resource.CopyTo(output);
         }

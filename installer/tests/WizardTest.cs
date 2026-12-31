@@ -113,7 +113,7 @@ internal static class WizardTest
             Button install = (Button)Find(wizard, "installButton");
             Panel progress = (Panel)Find(wizard, "progressPanel");
             Assert(toolkit.Checked, "Toolkit selecionado por padrao");
-            Assert(toolkit.Text.Contains("2.5.0-rc.4"), "versao do Toolkit visivel");
+            Assert(toolkit.Text.Contains("mais recente"), "informa que busca o Toolkit mais recente");
             Assert(Text(wizard, "featuresLabel").Contains("0.3.0-rc.5"), "versao do DSH visivel");
             Assert(install.Enabled, "instalacao disponivel");
             Assert(!progress.Visible, "progresso apenas depois de iniciar");

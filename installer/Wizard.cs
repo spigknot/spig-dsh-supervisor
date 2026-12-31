@@ -85,7 +85,7 @@ internal class Wizard : Form
 
         toolkitOption = new CheckBox();
         toolkitOption.Name = "toolkitOption";
-        toolkitOption.Text = "Instalar também o Spig DSH Toolkit 2.5.0-rc.4";
+        toolkitOption.Text = "Instalar também o Spig DSH Toolkit (versão mais recente do GitHub)";
         toolkitOption.AutoSize = true;
         toolkitOption.Checked = true;
         toolkitOption.Margin = new Padding(0, 2, 0, 2);
